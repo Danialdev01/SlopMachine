@@ -1,0 +1,7 @@
+# Session draft migration baseline
+
+Before the login and ownership changes on 12 December 2026, the local SQLite database had four applied migrations, zero drafts and zero distinct studio groups. The source, private backup and separate restore all returned `ok` from `PRAGMA integrity_check` and the counts matched. This verified an empty restore. It did not exercise a production cutover. The application exposed three routes, for overview, create and delete. Type checking, the production frontend build and the tracked diff check passed.
+
+The original three tests passed with 62 assertions. After adding a fixture, `php artisan test --filter=StudioTest` passed four tests with 100 assertions against the session controller, using SQLite in memory. The fixture inserted three rows with the same title under independent studio UUIDs and a fourth row with a legacy platform in the first group. The first session saw two rows in descending ID order, the second saw one and could not delete the first group's row. A fresh session saw zero. The third UUID had no active session, simulating expiration. All four rows remained. The existing tests also checked empty state, invalid input, deletion and attempted studio ID injection.
+
+[StudioTest](../../tests/Feature/StudioTest.php) now exercises the durable workflow. It retains the isolated fixture and replays the actual ownership migrations against seeded in-memory SQLite. Repeat the historical baseline only on a pre-transition checkout with a disposable database. Never roll back the working database to rerun it.

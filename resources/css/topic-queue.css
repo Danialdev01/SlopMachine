@@ -1,0 +1,49 @@
+.topic-queue .cal-wrap {
+    margin-top: 20px;
+}
+.topic-queue .cal-line {
+    align-items: end;
+}
+.topic-queue .cal-line:first-child label:first-child {
+    flex: 1 1 240px;
+}
+.topic-queue .cal-line:not(:first-child),
+.topic-queue [aria-live='polite']:not(:empty) {
+    margin-top: 14px;
+}
+.topic-queue input,
+.topic-queue select {
+    min-height: 44px;
+}
+.topic-queue a {
+    color: #335625;
+    text-decoration: underline;
+}
+.topic-queue button:disabled {
+    cursor: default;
+    opacity: 0.45;
+}
+.topic-queue fieldset:disabled button {
+    cursor: wait;
+}
+.topic-queue .topic-move {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+}
+.topic-queue a {
+    overflow-wrap: anywhere;
+}
+.topic-queue article p b {
+    text-transform: capitalize;
+}
+@media (max-width: 600px) {
+    .topic-queue .cal-line label,
+    .topic-queue .cal-line button {
+        flex: 1 1 100%;
+    }
+    .topic-queue .cal-line .topic-move {
+        flex: 1 1 40%;
+    }
+}

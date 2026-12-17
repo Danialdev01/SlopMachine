@@ -1,0 +1,202 @@
+<?php
+
+namespace App\Services\Films;
+
+use App\Services\External\ElevenLabs;
+use App\Services\RenderJobs;
+use App\Support\ServiceFailed;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
+use Symfony\Component\Process\Process;
+
+/** Runs film_jobs. A cancelled job never changes its film. */
+final class FilmWorker
+{
+    private const SECONDS = ['draft' => 1800, 'preview' => 1500, 'video' => 11200];
+
+    public static function run(string $id): void
+    {
+        $query = DB::table('film_jobs')->where('id', $id);
+        $kind = (clone $query)->value('kind');
+        if (! $kind || ! (clone $query)->where('state', 'queued')->update(['state' => 'running', 'started_at' => now(), 'lease_until' => now()->addSeconds(self::SECONDS[$kind] + 60), 'updated_at' => now()])) {
+            return;
+        }
+        $job = $query->first();
+        $film = DB::table('films')->find($job->film_id);
+        $brand = (object) ['id' => $film->brand_id, 'workspace_id' => $film->workspace_id];
+        $active = fn () => DB::table('film_jobs')->where('id', $id)->where('state', 'running')->exists();
+        try {
+            $change = match ($kind) {
+                'draft' => self::draft($brand, $film, $id, $active),
+                'preview' => self::preview($film, $job, $active),
+                'video' => self::video($brand, $film, $job, $active),
+            };
+            DB::transaction(function () use ($id, $film, $job, $change) {
+                $done = DB::table('film_jobs')->where('id', $id)->where('state', 'running')->update(['state' => 'succeeded', 'updated_at' => now()]);
+                if ($done && DB::table('films')->where('id', $film->id)->where('version', $job->version)->update($change + ['updated_at' => now()]) !== 1) {
+                    throw new ServiceFailed('film_changed', 'The plan changed while this was running. Try again.');
+                }
+            });
+        } catch (\Throwable $e) {
+            if (! $e instanceof ServiceFailed) {
+                Log::warning('Film job failed', ['job' => $id, 'kind' => $kind, 'cause' => class_basename($e).': '.$e->getMessage()]);
+            }
+            DB::table('film_jobs')->where('id', $id)->where('state', 'running')->update(['state' => 'failed', 'updated_at' => now(),
+                'error' => $e instanceof ServiceFailed ? mb_substr($e->getMessage(), 0, 500) : 'This step failed on the server. Try again, or check the server log.']);
+        }
+        self::tidy($film->id);
+    }
+
+    private static function draft(object $brand, object $film, string $id, callable $active): array
+    {
+        $images = array_map(fn ($i) => ['path' => Films::folder($film->id).'/'.$i['file'], 'mime' => 'image/jpeg'], json_decode($film->images, true));
+        $prompt = FilmPrompt::draft($film, count($images));
+        $reply = Writers::write($brand, (string) $film->writer, (string) $film->model, $prompt, $images, "film:$id:1");
+        try {
+            $plan = FilmContract::parse($reply);
+        } catch (InvalidFilm $e) {
+            if (! $active()) {
+                throw new ServiceFailed('cancelled', 'Cancelled.');
+            }
+            self::progress($id, 0, 0, 'Fixing the plan');
+            try {
+                $plan = FilmContract::parse(Writers::write($brand, (string) $film->writer, (string) $film->model, FilmPrompt::repair($prompt, $reply, $e->problems), [], "film:$id:2"));
+            } catch (InvalidFilm $again) {
+                throw new ServiceFailed('film_plan', 'The AI did not return a usable plan. '.implode(' ', array_slice($again->problems, 0, 3)).' Try again or choose another model.');
+            }
+        }
+
+        return self::planned($film, $plan);
+    }
+
+    /** A new plan replaces the old one and its approval. Frames that still match are kept. */
+    public static function planned(object $film, array $plan): array
+    {
+        return ['plan' => json_encode(['language' => $film->language] + $plan, JSON_THROW_ON_ERROR), 'version' => (int) $film->version + 1, 'approved' => null];
+    }
+
+    private static function preview(object $film, object $job, callable $active): array
+    {
+        $plan = json_decode($film->plan, true);
+        $shots = json_decode($job->input, true)['shots'] ?? array_keys($plan['shots']);
+
+        return self::render(['mode' => 'stills', 'film' => $plan, 'only' => $shots], $job->id, self::SECONDS['preview'], [], $active, function (string $dir, array $out) use ($film, $plan, $shots) {
+            $previews = json_decode($film->previews, true) ?: [];
+            $drawn = array_column($out['files'] ?? [], null, 'shot');
+            foreach ($shots as $shot) {
+                $previews[$shot] = ['file' => self::keep($film, $dir, $drawn[$shot] ?? [], 'jpg'), 'digest' => Films::digest($plan, $shot)];
+            }
+            $previews = array_intersect_key($previews, $plan['shots']);
+            ksort($previews);
+
+            return ['previews' => json_encode((object) $previews, JSON_THROW_ON_ERROR)];
+        });
+    }
+
+    private static function video(object $brand, object $film, object $job, callable $active): array
+    {
+        $plan = json_decode($film->plan, true);
+        $narrator = json_decode($job->input, true)['narrator'] ?? null;
+        $voice = [];
+        if ($narrator) {
+            self::progress($job->id, 0, 0, 'Recording the voice');
+            $takes = ElevenLabs::lines($brand, $narrator, $plan['language'], array_map(fn ($s) => ['text' => $s['line'], 'direction' => $s['direction']], $plan['shots']), $job->id, $active);
+            foreach ($takes as $i => $bytes) {
+                $voice["line-$i.mp3"] = $bytes;
+            }
+        }
+        $request = ['mode' => 'video', 'film' => $plan];
+        if ($voice) {
+            $request['voice'] = array_map(fn ($i) => ['shot' => $i, 'file' => "line-$i.mp3"], array_keys($plan['shots']));
+        }
+
+        return self::render($request, $job->id, self::SECONDS['video'], $voice, $active, function (string $dir, array $out) use ($film, $narrator) {
+            RenderJobs::verifyMix($out['loudness'] ?? null);
+
+            return ['video' => json_encode(['file' => self::keep($film, $dir, ['file' => $out['video'] ?? '', 'sha256' => $out['sha256'] ?? ''], 'mp4'),
+                'cover' => self::keep($film, $dir, ['file' => $out['cover'] ?? '', 'sha256' => $out['cover_sha256'] ?? ''], 'jpg'),
+                'duration_ms' => (int) $out['duration_ms'], 'lufs' => $out['loudness']['lufs'], 'voice' => $narrator ? 'ElevenLabs' : 'Studio voice', 'version' => (int) $film->version], JSON_THROW_ON_ERROR)];
+        });
+    }
+
+    /** Run workers/film3d in an empty folder with an empty environment, then hand its checked output to $store. */
+    private static function render(array $request, string $id, int $seconds, array $files, callable $active, callable $store): array
+    {
+        if ($reason = SkillKit::reason()) {
+            throw new ServiceFailed('film_template', $reason);
+        }
+        $dir = storage_path('app/private/film-'.Str::uuid());
+        File::makeDirectory($dir, 0700, true);
+        try {
+            foreach ($files as $name => $bytes) {
+                file_put_contents("$dir/$name", $bytes);
+            }
+            $process = new Process(['/usr/bin/python3', '-I', config('films.worker')], $dir, array_fill_keys(array_keys(getenv()), false),
+                json_encode($request + ['kit' => realpath(SkillKit::source()), 'width' => 1080, 'height' => 1920, 'fps' => 30], JSON_THROW_ON_ERROR), $seconds);
+            try {
+                $process->start();
+                $seen = '';
+                while ($process->isRunning()) {
+                    usleep(1000000);
+                    $process->checkTimeout();
+                    if (! $active()) {
+                        throw new ServiceFailed('cancelled', 'Cancelled.');
+                    }
+                    $text = (string) @file_get_contents("$dir/progress.json");
+                    if ($text !== $seen && is_array($p = json_decode($text, true))) {
+                        $seen = $text;
+                        self::progress($id, (int) ($p['done'] ?? 0), (int) ($p['total'] ?? 0), FilmContract::text($p['step'] ?? '', 60));
+                    }
+                }
+            } finally {
+                if ($process->isRunning()) {
+                    $process->stop(3);
+                }
+            }
+            if (! $process->isSuccessful()) {
+                preg_match('/^\w*Error\b.*$/m', $process->getErrorOutput(), $found);
+                throw new \RuntimeException('Renderer stopped: '.mb_substr($found[0] ?? 'exit '.$process->getExitCode(), 0, 300));
+            }
+            $lines = explode("\n", trim($process->getOutput()));
+
+            return $store($dir, json_decode(end($lines), true, 16, JSON_THROW_ON_ERROR));
+        } finally {
+            File::deleteDirectory($dir);
+        }
+    }
+
+    /** Move one checked output into the film's folder under a name of our own. */
+    private static function keep(object $film, string $dir, array $file, string $type): string
+    {
+        $path = $dir.'/'.($file['file'] ?? '');
+        if (! preg_match('/^[a-z0-9-]+\.(?:jpg|mp4)$/D', $file['file'] ?? '') || ! is_file($path) || is_link($path) || filesize($path) > 600 << 20
+            || ! hash_equals(hash_file('sha256', $path), (string) ($file['sha256'] ?? '')) || mime_content_type($path) !== ($type === 'mp4' ? 'video/mp4' : 'image/jpeg')) {
+            throw new \RuntimeException('Renderer output failed its check.');
+        }
+        File::ensureDirectoryExists(Films::folder($film->id), 0700);
+        $name = Str::uuid().".$type";
+        File::move($path, Films::folder($film->id)."/$name");
+
+        return $name;
+    }
+
+    private static function progress(string $id, int $done, int $total, string $step): void
+    {
+        DB::table('film_jobs')->where('id', $id)->where('state', 'running')->update(['progress' => json_encode(compact('done', 'total', 'step'), JSON_THROW_ON_ERROR), 'updated_at' => now()]);
+    }
+
+    /** Delete files no saved field points to any more. */
+    private static function tidy(string $id): void
+    {
+        $film = DB::table('films')->find($id);
+        $video = json_decode((string) $film?->video, true) ?: [];
+        $used = $film ? [...array_column(json_decode($film->images, true), 'file'), ...array_column(json_decode($film->previews, true) ?: [], 'file'), $video['file'] ?? '', $video['cover'] ?? ''] : [];
+        foreach (is_dir(Films::folder($id)) ? File::files(Films::folder($id)) : [] as $file) {
+            if (! in_array($file->getFilename(), $used, true)) {
+                File::delete($file->getPathname());
+            }
+        }
+    }
+}

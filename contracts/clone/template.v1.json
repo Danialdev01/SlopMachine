@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:slopmachine:contract:clone:template.v1",
+  "title": "Production template v1",
+  "description": "The reusable working revision of a template family: generative rules and replaceable slots. It never carries the analysis, the source transcript or source wording. App\\Services\\Templates\\TemplateContract enforces this structure plus the semantic rules (ordered ranges, style profiles, required exclusions, topic slots, original premises).",
+  "x-schema-version": 1,
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "name", "mode", "style", "language", "format", "platform", "audience", "topic", "hook", "beats", "parameters", "premise_kind", "premises", "design", "motion", "captions", "audio", "exclusions", "renderer", "qa"],
+  "properties": {
+    "schema": {"const": "template.v1"},
+    "name": {"type": "string", "minLength": 1, "maxLength": 120},
+    "mode": {"type": "string", "enum": ["formula", "reconstruction"]},
+    "style": {"type": "string", "enum": ["faceless", "flat_cartoon", "generative"]},
+    "language": {"type": "string", "enum": ["en", "ms"]},
+    "format": {"type": "string", "enum": ["AI Pet Comedy", "Talking Objects", "Impossible ASMR", "Fruit Drama", "Animal Stories"]},
+    "platform": {"type": "string", "enum": ["YouTube", "TikTok", "Instagram"]},
+    "audience": {"type": "string", "minLength": 1, "maxLength": 120},
+    "topic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["include", "exclude"],
+      "properties": {
+        "include": {"type": "array", "minItems": 1, "maxItems": 10, "uniqueItems": true, "items": {"type": "string", "minLength": 2, "maxLength": 80}},
+        "exclude": {"type": "array", "minItems": 0, "maxItems": 10, "uniqueItems": true, "items": {"type": "string", "minLength": 2, "maxLength": 80}}
+      }
+    },
+    "story": {"type": "string", "enum": ["neutral", "overlooked", "inside", "method", "scheme", "chain"]},
+    "hook": {"type": "string", "minLength": 1, "maxLength": 200, "description": "An instruction for the opening, never the source's opening words. May use the slots {topic} and {audience}."},
+    "beats": {"type": "array", "minItems": 3, "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 80}},
+    "parameters": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["duration_ms", "shots", "hook_ms"],
+      "properties": {
+        "duration_ms": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "integer", "minimum": 15000, "maximum": 180000}},
+        "shots": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "integer", "minimum": 1, "maximum": 30}},
+        "hook_ms": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "integer", "minimum": 0, "maximum": 5000}}
+      }
+    },
+    "premise_kind": {"type": "string", "enum": ["character", "subject"], "description": "subject maps subject, change, context and outcome onto the character, action, location and payoff fields."},
+    "premises": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["character", "action", "location", "payoff"],
+        "properties": {
+          "character": {"type": "string", "minLength": 1, "maxLength": 120},
+          "action": {"type": "string", "minLength": 1, "maxLength": 120},
+          "location": {"type": "string", "minLength": 1, "maxLength": 120},
+          "payoff": {"type": "string", "minLength": 1, "maxLength": 120}
+        }
+      }
+    },
+    "design": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["palette", "font_asset", "characters", "layout"],
+      "properties": {
+        "palette": {"type": "array", "minItems": 1, "maxItems": 6, "uniqueItems": true, "items": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"}},
+        "font_asset": {"type": "string", "pattern": "^[a-z][a-z0-9_]{1,39}$", "description": "Alias resolved to an immutable authorized asset ID at render time."},
+        "characters": {"type": "array", "minItems": 0, "maxItems": 4, "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]{1,39}$"}},
+        "layout": {"const": "portrait"}
+      }
+    },
+    "motion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entrance", "transition", "easing"],
+      "properties": {
+        "entrance": {"type": "string", "enum": ["fade", "slide", "pop", "draw", "grow"]},
+        "transition": {"type": "string", "enum": ["cut", "fade", "slide", "scale", "wipe"]},
+        "easing": {"type": "string", "enum": ["linear", "easeIn", "easeOut", "easeInOut"]}
+      }
+    },
+    "captions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["position", "max_lines", "highlight"],
+      "properties": {
+        "position": {"type": "string", "enum": ["lower_safe", "upper_safe", "center_safe"]},
+        "max_lines": {"type": "integer", "minimum": 1, "maximum": 3},
+        "highlight": {"type": "string", "enum": ["keyword", "word", "none"]}
+      }
+    },
+    "audio": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["voice", "music", "duck_under_speech"],
+      "properties": {
+        "voice": {"type": "string", "enum": ["owner_narration", "licensed_voice", "silent"]},
+        "music": {"type": "string", "enum": ["none", "licensed_optional", "licensed_required"]},
+        "duck_under_speech": {"type": "boolean"}
+      }
+    },
+    "exclusions": {"type": "array", "minItems": 2, "maxItems": 12, "uniqueItems": true, "items": {"type": "string", "minLength": 2, "maxLength": 80}},
+    "renderer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["engine", "composition", "fps"],
+      "properties": {
+        "engine": {"const": "hyperframes"},
+        "composition": {"type": "string", "enum": ["faceless.v1", "flat_cartoon.v1", "generative.v1"]},
+        "fps": {"const": 30}
+      }
+    },
+    "qa": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["require_sources", "check_caption_bounds", "require_full_sample"],
+      "properties": {
+        "require_sources": {"type": "boolean"},
+        "check_caption_bounds": {"const": true},
+        "require_full_sample": {"const": true}
+      }
+    }
+  }
+}

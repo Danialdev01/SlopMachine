@@ -1,0 +1,224 @@
+<?php
+
+namespace App\Services\External;
+
+use App\Support\ServiceFailed;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+use Symfony\Component\Process\Process;
+
+/**
+ * Narration through the owner's ElevenLabs account. Each line is requested once and the returned
+ * take is kept privately for the brand, so tests, timing changes and the master reuse it. The
+ * worker receives finished PCM with its digest and never sees the key.
+ */
+final class ElevenLabs
+{
+    public const API = 'https://api.elevenlabs.io/v1';
+
+    public const FORMAT = 'mp3_44100_128';
+
+    public const MODELS = ['eleven_v4' => 'Eleven v4', 'eleven_v3' => 'Eleven v3', 'eleven_multilingual_v2' => 'Multilingual v2', 'eleven_flash_v2_5' => 'Flash v2.5 (half price)'];
+
+    /** Speech faster than this sounds rushed, so the owner shortens the line instead. */
+    private const MAX_SPEED = 1.6;
+
+    /** The voice a render is pinned to. */
+    public static function narrator(object $brand): array
+    {
+        $settings = Services::guard($brand, 'elevenlabs')->settings;
+
+        return ['provider' => 'elevenlabs', 'voice_id' => $settings['voice_id'], 'model_id' => $settings['model_id']];
+    }
+
+    private static function http(object $connection): PendingRequest
+    {
+        return Http::withHeaders(['xi-api-key' => Services::secret($connection)])->withoutRedirecting()->connectTimeout(10)->timeout(120);
+    }
+
+    /** Characters this manifest would still have to buy. */
+    public static function pending(object $brand, array $manifest): int
+    {
+        $lines = [];
+        foreach ($manifest['scenes'] as $scene) {
+            $lines[self::key($manifest['narrator'], $manifest['language'], $scene['text'])] = mb_strlen($scene['text']);
+        }
+        $known = DB::table('voice_takes')->where('brand_id', $brand->id)->whereIn('take_key', array_keys($lines))->pluck('take_key')->all();
+
+        return array_sum(array_diff_key($lines, array_flip($known)));
+    }
+
+    /**
+     * Finished narration for every scene: 48 kHz mono PCM, exactly as long as the scene.
+     *
+     * @return array{cache: array<string, string>, reuse: list<array{i: int, sha256: string}>}
+     */
+    public static function clips(object $brand, array $manifest, string $job, callable $active): array
+    {
+        $cache = [];
+        $reuse = [];
+        $end = 0;
+        foreach ($manifest['scenes'] as $i => $scene) {
+            if (! $active()) {
+                throw new ServiceFailed('cancelled', 'Cancelled.');
+            }
+            $start = (int) round($end * .03);
+            $end += $scene['duration_ms'];
+            $frames = (int) round($end * .03) - $start;
+            $pcm = self::fit(self::take($brand, $manifest['narrator'], $manifest['language'], $scene['text'], $job), $frames, $i + 1);
+            $cache[(string) $i] = base64_encode($pcm);
+            $reuse[] = ['i' => $i, 'sha256' => hash('sha256', $pcm)];
+        }
+
+        return compact('cache', 'reuse');
+    }
+
+    /**
+     * Spoken lines as the provider returned them, for a renderer that fits the pictures to the voice.
+     * Models that read inline direction get it in front of the line.
+     *
+     * @param  list<array{text: string, direction: string}>  $lines
+     * @return list<string> MP3 bytes
+     */
+    public static function lines(object $brand, array $narrator, string $language, array $lines, string $job, callable $active): array
+    {
+        $directed = in_array($narrator['model_id'], ['eleven_v4', 'eleven_v3'], true);
+        $takes = [];
+        foreach ($lines as $line) {
+            if (! $active()) {
+                throw new ServiceFailed('cancelled', 'Cancelled.');
+            }
+            $takes[] = self::take($brand, $narrator, $language, $directed && $line['direction'] !== '' ? "[{$line['direction']}] {$line['text']}" : $line['text'], $job);
+        }
+
+        return $takes;
+    }
+
+    private static function key(array $narrator, string $language, string $text): string
+    {
+        return hash('sha256', json_encode([$narrator, self::FORMAT, $language, $text], JSON_THROW_ON_ERROR));
+    }
+
+    private static function path(object $brand, string $key): string
+    {
+        return "voice-takes/{$brand->id}/$key.mp3";
+    }
+
+    /** One spoken line, bought at most once per brand, voice, model and language. */
+    private static function take(object $brand, array $narrator, string $language, string $text, string $job): string
+    {
+        $key = self::key($narrator, $language, $text);
+
+        return Cache::lock("voice-take:{$brand->id}:$key", 180)->block(150, function () use ($brand, $narrator, $language, $text, $job, $key) {
+            $disk = Storage::disk('local');
+            $row = DB::table('voice_takes')->where('brand_id', $brand->id)->where('take_key', $key)->first();
+            if ($row) {
+                $bytes = $disk->get(self::path($brand, $key));
+                if (is_string($bytes) && hash_equals($row->sha256, hash('sha256', $bytes))) {
+                    return $bytes;
+                }
+                DB::table('voice_takes')->where('id', $row->id)->delete();
+            }
+            $connection = Services::guard($brand, 'elevenlabs');
+            $characters = mb_strlen($text);
+            $hold = Services::hold($brand, 'elevenlabs', "elevenlabs:$job:$key", $characters);
+            $body = ['text' => $text, 'model_id' => $narrator['model_id']];
+            if ($narrator['model_id'] !== 'eleven_multilingual_v2') {
+                $body['language_code'] = $language; // Multilingual v2 detects the language itself.
+            }
+            try {
+                $response = self::http($connection)->post(self::API.'/text-to-speech/'.$narrator['voice_id'].'?output_format='.self::FORMAT, $body);
+            } catch (ConnectionException) {
+                Services::unknown($hold);
+                throw new ServiceFailed('elevenlabs_unknown', 'ElevenLabs did not answer. Credits may have been used. Check your ElevenLabs history before retrying.');
+            } catch (\Throwable $e) {
+                Services::release($hold); // Refused before sending.
+                throw $e;
+            }
+            if (! $response->successful()) {
+                $response->serverError() ? Services::unknown($hold) : Services::release($hold);
+                throw self::refused($response->status());
+            }
+            Services::settle($hold, $characters, $response->header('request-id') ?: null);
+            $bytes = $response->body();
+            if (strlen($bytes) < 400 || strlen($bytes) > 20 << 20) {
+                throw new ServiceFailed('elevenlabs_audio', 'ElevenLabs returned no usable audio.');
+            }
+            if (! $disk->put(self::path($brand, $key), $bytes)) {
+                throw new ServiceFailed('elevenlabs_storage', 'The narration could not be saved.');
+            }
+            DB::table('voice_takes')->insert(['id' => (string) Str::uuid(), 'workspace_id' => $brand->workspace_id, 'brand_id' => $brand->id, 'take_key' => $key,
+                'sha256' => hash('sha256', $bytes), 'voice_id' => $narrator['voice_id'], 'model_id' => $narrator['model_id'], 'characters' => $characters, 'created_at' => now()]);
+
+            return $bytes;
+        });
+    }
+
+    private static function refused(int $status): ServiceFailed
+    {
+        return match (true) {
+            $status === 401, $status === 403 => new ServiceFailed('elevenlabs_key', 'ElevenLabs rejected the key, or the key lacks permission for this voice.'),
+            $status === 402 => new ServiceFailed('elevenlabs_credits', 'ElevenLabs reports that this plan has no credits left.'),
+            $status === 404 => new ServiceFailed('elevenlabs_voice', 'ElevenLabs could not find this voice. Check the voice ID.'),
+            $status === 422, $status === 400 => new ServiceFailed('elevenlabs_request', 'ElevenLabs refused this line, voice or model.'),
+            $status === 429 => new ServiceFailed('elevenlabs_busy', 'ElevenLabs is busy or your plan limit is reached. Try again later.'),
+            default => new ServiceFailed('elevenlabs_error', "ElevenLabs returned an error ($status)."),
+        };
+    }
+
+    /** Trim edge silence, speed up only when needed and pad to the exact scene length. */
+    private static function fit(string $take, int $frames, int $scene): string
+    {
+        $dir = storage_path('app/private/voice-'.Str::uuid());
+        File::makeDirectory($dir, 0700, true);
+        try {
+            file_put_contents("$dir/take.mp3", $take);
+            $edge = 'silenceremove=start_periods=1:start_threshold=-55dB:start_silence=0.04';
+            self::ffmpeg(['-i', "$dir/take.mp3", '-vn', '-af', "$edge,areverse,$edge,areverse", '-ar', '48000', '-ac', '1', '-f', 's16le', "$dir/speech.raw"]);
+            $bytes = $frames * 3200;
+            $speed = max(1, filesize("$dir/speech.raw") / $bytes);
+            if ($speed > self::MAX_SPEED) {
+                throw new ServiceFailed('voice_too_long', "The narration for scene $scene is too long for its time. Shorten the line or lengthen the video.");
+            }
+            self::ffmpeg(['-f', 's16le', '-ar', '48000', '-ac', '1', '-i', "$dir/speech.raw", '-af', sprintf('atempo=%.4F,loudnorm=I=-17:TP=-2:LRA=9', $speed),
+                '-ar', '48000', '-ac', '1', '-f', 's16le', "$dir/fitted.raw"]);
+
+            return str_pad(substr(file_get_contents("$dir/fitted.raw"), 0, $bytes), $bytes, "\0");
+        } finally {
+            File::deleteDirectory($dir);
+        }
+    }
+
+    private static function ffmpeg(array $arguments): void
+    {
+        $process = new Process(['/usr/bin/ffmpeg', '-nostdin', '-v', 'error', '-y', '-protocol_whitelist', 'file', ...$arguments], timeout: 60);
+        $process->run();
+        if (! $process->isSuccessful()) {
+            throw new ServiceFailed('elevenlabs_audio', 'The narration audio could not be read.');
+        }
+    }
+
+    /** Read the plan and remaining credits. This request uses no credits. */
+    public static function check(object $connection): array
+    {
+        try {
+            $response = self::http($connection)->get(self::API.'/user/subscription');
+        } catch (ConnectionException) {
+            throw new ServiceFailed('elevenlabs_unreachable', 'ElevenLabs did not answer. Try again shortly.');
+        }
+        if (! $response->successful()) {
+            throw self::refused($response->status());
+        }
+        $used = (int) $response->json('character_count');
+        $limit = (int) $response->json('character_limit');
+        $tier = Str::headline(Str::limit((string) $response->json('tier'), 30, ''));
+
+        return ['ok' => true, 'message' => "$tier plan · ".number_format(max(0, $limit - $used)).' of '.number_format($limit).' credits left', 'at' => now()->toIso8601ZuluString()];
+    }
+}

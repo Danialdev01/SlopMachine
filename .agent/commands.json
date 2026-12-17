@@ -1,0 +1,60 @@
+{
+  "commands": [
+    {
+      "id": "dev",
+      "label": "Dev",
+      "command": "php artisan serve --host=0.0.0.0 --port=8000",
+      "description": "Runs the app on port 8000",
+      "icon": "play"
+    },
+    {
+      "id": "install",
+      "label": "Install",
+      "command": "composer install",
+      "icon": "package"
+    },
+    {
+      "id": "migrate",
+      "label": "Migrate",
+      "command": "php artisan migrate",
+      "icon": "database"
+    },
+    {
+      "id": "test",
+      "label": "Test",
+      "command": "php artisan test",
+      "icon": "flask"
+    },
+    {
+      "id": "lint",
+      "label": "Pint",
+      "command": "./vendor/bin/pint",
+      "description": "Formats the PHP code",
+      "icon": "sparkles"
+    },
+    {
+      "id": "assets-dev",
+      "label": "Vite",
+      "command": "npm run dev",
+      "icon": "play"
+    },
+    {
+      "id": "assets-build",
+      "label": "Build assets",
+      "command": "npm run build",
+      "icon": "hammer"
+    },
+    {
+      "id": "queue",
+      "label": "Queue",
+      "command": "php artisan queue:work --timeout=1900",
+      "icon": "refresh"
+    },
+    {
+      "id": "schedule",
+      "label": "Scheduler",
+      "command": "php artisan schedule:work",
+      "icon": "refresh"
+    }
+  ]
+}

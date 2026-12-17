@@ -1,0 +1,31 @@
+{
+  "framework": "laravel",
+  "options": {
+    "php": "latest",
+    "composer": "latest",
+    "node": "lts",
+    "packageManager": "npm",
+    "devServer": "artisan",
+    "queue": true
+  },
+  "appliedAt": "2026-12-12T11:04:47.122Z",
+  "overrides": {
+    "php": "^8.2 (from composer.json)"
+  },
+  "runtimes": {
+    "php": "latest",
+    "composer": "latest",
+    "node": "lts"
+  },
+  "commands": {
+    "dev": "2da9ce14dadb4ae8",
+    "install": "9c3dcd2b87ec3d42",
+    "migrate": "7b946fcc91dabd9d",
+    "test": "344686e7da5257d7",
+    "lint": "b96149a1fe571c52",
+    "assets-dev": "58a7442cb8f59399",
+    "assets-build": "a7c15a68a7200a20",
+    "queue": "9d8b01010d1b538b",
+    "schedule": "3b3a21801ee3749e"
+  }
+}

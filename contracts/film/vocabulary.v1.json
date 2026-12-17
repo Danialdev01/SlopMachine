@@ -1,0 +1,23 @@
+{
+  "version": "film.v1",
+  "story": ["overlooked", "inside", "method", "scheme", "chain"],
+  "set": ["countryside", "forest", "coast", "village", "city", "desert", "mountain", "castle", "room", "office", "workshop", "lab"],
+  "time": ["day", "golden", "night", "overcast"],
+  "light": ["sun", "moon", "lamp", "fire", "window", "screen", "sign"],
+  "framing": ["wide", "medium", "close", "low", "high"],
+  "move": ["drift", "push_in", "pull_out", "orbit", "track", "crane_up", "swoop"],
+  "effect": ["none", "rain", "snow", "smoke", "sparks", "dust", "wind"],
+  "outfit": ["suit", "apron", "overalls", "uniform", "worker", "tunic", "lady", "doctor", "sport", "gent", "robe", "plain"],
+  "hat": ["none", "cap", "top", "bowler", "beanie", "peaked", "crown", "chef", "kerchief", "bonnet"],
+  "head": ["bean", "squircle", "egg"],
+  "build": ["bean", "bell", "barrel"],
+  "facial_hair": ["none", "mustache", "beard"],
+  "hair": ["none", "swept", "slick", "bun", "curls", "side"],
+  "mood": ["deadpan", "intent", "puzzled", "grin", "smug", "bored", "shocked", "angry", "worried", "laughing", "sad", "tired"],
+  "action": ["stand", "point", "wave", "shrug", "scratch_head", "hold_up", "lean_in", "recoil", "walk", "work", "cheer", "slump"],
+  "held": ["none", "book", "letter", "mug", "umbrella", "stick", "placard", "paper", "bucket", "pencil", "telescope", "rope"],
+  "prop": ["barrel", "crate", "basket", "rock", "tree", "bush", "lamp", "table", "chair", "sign", "door", "house", "fire", "coin", "bottle", "phone", "screen", "clock", "ladder", "pole", "wheel", "boat", "car", "box", "ball"],
+  "shape": ["box", "cylinder", "sphere", "cone", "torus"],
+  "material": ["matte", "wood", "metal", "glass", "stone", "cloth", "glow"],
+  "motion": ["none", "spin", "bob", "slide", "shake", "grow", "fall"]
+}

@@ -1,0 +1,745 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:slopmachine:contract:clone:analysis.v1",
+  "title": "Clone analysis v1",
+  "description": "Semantic analysis of one authorized reference, proposed by a planner or imported by the owner and validated by App\\Services\\AI\\AnalysisContract. Measurements live in the server's evidence.v1 document; this document may only cite them. Evidence items must equal server records (id, kind, at_ms, basis). Interpretive hypotheses carry basis 'inferred'. Every null must be listed in unknown. Without frame access every visual description is null. Strings are plain text: markup, URLs, code and shell syntax are rejected.",
+  "x-schema-version": 1,
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "media",
+    "overview",
+    "hook",
+    "trend",
+    "story",
+    "visual",
+    "editing",
+    "audio",
+    "captions",
+    "production",
+    "originality",
+    "scenes",
+    "evidence",
+    "unknown"
+  ],
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "analysis.v1"
+    },
+    "media": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "duration_ms",
+        "width",
+        "height",
+        "fps",
+        "language"
+      ],
+      "properties": {
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60000
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096
+        },
+        "fps": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 120
+        },
+        "language": {
+          "type": "string",
+          "enum": [
+            "en",
+            "ms",
+            "mixed",
+            "unsupported",
+            "unknown",
+            "none"
+          ]
+        }
+      },
+      "description": "Copied from measured evidence. Language is the detected speech language, never the output choice."
+    },
+    "overview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "topic",
+        "niche",
+        "purpose",
+        "audience"
+      ],
+      "properties": {
+        "topic": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "niche": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "purpose": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "audience": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        }
+      }
+    },
+    "hook": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "statement",
+        "visual",
+        "technique",
+        "end_ms",
+        "evidence"
+      ],
+      "properties": {
+        "statement": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Opening words, only when a transcript or OCR item is cited."
+        },
+        "visual": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "technique": {
+          "type": "string",
+          "enum": [
+            "question",
+            "bold_claim",
+            "surprise",
+            "demonstration",
+            "story",
+            "list",
+            "challenge",
+            "contrast",
+            "other"
+          ]
+        },
+        "end_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60000
+        },
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 10,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40,
+            "pattern": "^[a-z][a-z0-9:]{0,39}$"
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "trend": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "viral_hypothesis",
+        "confidence",
+        "basis"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "evergreen",
+            "educational",
+            "news",
+            "meme",
+            "seasonal",
+            "emerging",
+            "unknown"
+          ]
+        },
+        "viral_hypothesis": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "basis": {
+          "type": "string",
+          "const": "inferred"
+        }
+      },
+      "description": "An inference. Never states an actual viral result, view count or trending rank."
+    },
+    "story": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "beats",
+        "retention",
+        "ending",
+        "cta"
+      ],
+      "properties": {
+        "beats": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 8,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          }
+        },
+        "retention": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 10,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          }
+        },
+        "ending": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "cta": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 120
+        }
+      }
+    },
+    "visual": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "style",
+        "palette",
+        "type",
+        "layout"
+      ],
+      "properties": {
+        "style": {
+          "type": "string",
+          "enum": [
+            "faceless",
+            "flat_cartoon",
+            "generative"
+          ]
+        },
+        "palette": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 8,
+          "items": {
+            "type": "string",
+            "pattern": "^#[0-9A-Fa-f]{6}$"
+          },
+          "uniqueItems": true
+        },
+        "type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "layout": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 120
+        }
+      }
+    },
+    "editing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "shots",
+        "pace",
+        "transitions"
+      ],
+      "properties": {
+        "shots": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 120
+        },
+        "pace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "transitions": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 12,
+          "items": {
+            "type": "string",
+            "enum": [
+              "cut",
+              "fade",
+              "dissolve",
+              "wipe",
+              "slide",
+              "scale",
+              "zoom",
+              "whip",
+              "match_cut",
+              "loop",
+              "none",
+              "other"
+            ]
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "audio": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "voice",
+        "music",
+        "effects",
+        "rhythm_bpm"
+      ],
+      "properties": {
+        "voice": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "music": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "presence",
+                "character",
+                "confidence",
+                "basis"
+              ],
+              "properties": {
+                "presence": {
+                  "type": "string",
+                  "enum": [
+                    "likely",
+                    "possible"
+                  ]
+                },
+                "character": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                "confidence": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "basis": {
+                  "type": "string",
+                  "const": "inferred"
+                }
+              }
+            }
+          ],
+          "description": "Inferred character only. Never a track identity, artist or licence."
+        },
+        "effects": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 10,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          }
+        },
+        "rhythm_bpm": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 40,
+          "maximum": 240
+        }
+      }
+    },
+    "captions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "placement",
+        "emphasis",
+        "animation"
+      ],
+      "properties": {
+        "placement": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "emphasis": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "animation": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 60
+        }
+      }
+    },
+    "production": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "assets",
+        "complexity",
+        "fit"
+      ],
+      "properties": {
+        "assets": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 10,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          }
+        },
+        "complexity": {
+          "type": "string",
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        "fit": {
+          "type": "string",
+          "enum": [
+            "faceless",
+            "flat_cartoon",
+            "generative"
+          ]
+        }
+      }
+    },
+    "originality": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reuse",
+        "replace"
+      ],
+      "properties": {
+        "reuse": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 10,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          }
+        },
+        "replace": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 10,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 60
+          }
+        }
+      }
+    },
+    "scenes": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 120,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "start_ms",
+          "end_ms",
+          "purpose",
+          "transcript",
+          "visual",
+          "background",
+          "objects",
+          "characters",
+          "motion",
+          "camera",
+          "captions",
+          "audio_cues_ms",
+          "transition",
+          "rule",
+          "evidence"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^s[0-9]{1,3}$"
+          },
+          "start_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 60000
+          },
+          "end_ms": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 60000
+          },
+          "purpose": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "transcript": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 40,
+            "pattern": "^[a-z][a-z0-9:]{0,39}$"
+          },
+          "visual": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "background": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "objects": {
+            "type": "array",
+            "minItems": 0,
+            "maxItems": 12,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40
+            }
+          },
+          "characters": {
+            "type": "array",
+            "minItems": 0,
+            "maxItems": 8,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40
+            }
+          },
+          "motion": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "camera": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 60
+          },
+          "captions": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "audio_cues_ms": {
+            "type": "array",
+            "minItems": 0,
+            "maxItems": 40,
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000
+            },
+            "uniqueItems": true
+          },
+          "transition": {
+            "type": "string",
+            "enum": [
+              "cut",
+              "fade",
+              "dissolve",
+              "wipe",
+              "slide",
+              "scale",
+              "zoom",
+              "whip",
+              "match_cut",
+              "loop",
+              "none",
+              "other"
+            ]
+          },
+          "rule": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "evidence": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40,
+              "pattern": "^[a-z][a-z0-9:]{0,39}$"
+            },
+            "uniqueItems": true
+          }
+        }
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 512,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "kind",
+          "at_ms",
+          "basis"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40,
+            "pattern": "^[a-z][a-z0-9:]{0,39}$"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "frame",
+              "cut",
+              "transcript",
+              "ocr",
+              "sound_onset",
+              "voice",
+              "silence"
+            ]
+          },
+          "at_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 60000
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "measured",
+              "imported",
+              "fixture"
+            ]
+          }
+        }
+      }
+    },
+    "unknown": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 40,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z_]{1,40}$"
+      },
+      "uniqueItems": true
+    }
+  }
+}

@@ -1,0 +1,54 @@
+.cover-generator {
+    font-size: 13px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+    min-width: 0;
+}
+.cover-generator summary {
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+    padding-block: 10px;
+}
+.cover-generator p {
+    color: var(--muted);
+    margin: 0 0 10px;
+}
+.cover-generator form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+}
+.cover-generator textarea,
+.cover-generator input[type='file'] {
+    width: 100%;
+    max-width: 100%;
+    padding: 9px;
+    border: 1px solid var(--edge);
+    border-radius: 8px;
+}
+.cover-generator .cover-rights {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+.cover-generator .cover-rights input {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    accent-color: var(--ink);
+}
+.cover-generator button {
+    background: white;
+    border: 1px solid var(--edge);
+    border-radius: 8px;
+    padding: 8px 12px;
+    justify-self: start;
+    margin: 4px 6px 4px 0;
+}
+.cover-generator button[type='submit'] {
+    background: var(--ink);
+    color: white;
+}

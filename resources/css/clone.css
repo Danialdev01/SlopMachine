@@ -1,0 +1,316 @@
+/* PLAN2-02 Clone modal and persistent activity row. The header trigger lives in app.css. */
+.studio .context:has(.clone-activity) {
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.studio .clone-activity {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    min-width: 0;
+    max-width: 100%;
+    padding: 4px 6px 4px 12px;
+    border: 1px solid var(--edge);
+    border-radius: 10px;
+    background: white;
+    font-size: 13px;
+}
+.clone-activity-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.clone-activity-actions {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+}
+.studio .clone-activity :is(button, a) {
+    min-height: 30px;
+    padding: 4px 10px;
+    border-radius: 7px;
+    background: #f3f5f1;
+    color: var(--ink);
+    font-size: 13px;
+    font-weight: 550;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+}
+.studio .clone-activity :is(button, a):hover {
+    background: #e7eae3;
+}
+
+dialog.clone-dialog {
+    width: min(560px, 94vw);
+    max-height: 90dvh;
+    padding: 24px;
+    overflow: auto;
+    color: var(--ink);
+    font-size: 14px;
+    line-height: 1.45;
+}
+dialog.clone-dialog:modal {
+    overscroll-behavior: contain;
+}
+dialog.clone-dialog::backdrop {
+    overflow: hidden;
+    overscroll-behavior: contain;
+}
+.clone-title,
+.clone-options {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
+}
+.clone-title {
+    justify-content: space-between;
+    margin-bottom: 12px;
+}
+.clone-dialog :is(h1, h3, p, dl, dd) {
+    margin: 0;
+}
+.clone-title h1 {
+    font-size: 24px;
+    letter-spacing: -0.035em;
+}
+.clone-dialog :is(section, form, label, details[open], .clone-upload, fieldset) {
+    display: grid;
+    gap: 12px;
+    min-width: 0;
+}
+.clone-dialog fieldset {
+    margin: 0;
+    padding: 12px;
+    border: 1px solid var(--edge);
+    border-radius: 10px;
+}
+.clone-dialog legend {
+    padding: 0 4px;
+    font-weight: 650;
+    font-size: 13px;
+}
+.clone-dialog label {
+    gap: 5px;
+    font-weight: 600;
+    font-size: 13px;
+}
+.clone-dialog :is(input:not([type='checkbox'], [type='file']), select, textarea) {
+    box-sizing: border-box;
+    display: block;
+    min-width: 0;
+    width: 100%;
+    border: 1px solid #ced2cb;
+    border-radius: 8px;
+    background: white;
+    color: inherit;
+    padding: 10px;
+    font: inherit;
+    font-weight: 400;
+}
+.clone-dialog [aria-invalid='true'] {
+    border-color: #a22617;
+}
+.clone-dialog :is(small, p, output, dd) {
+    font-weight: 400;
+    color: #555c53;
+    font-size: 13px;
+}
+.clone-dialog output {
+    position: static;
+    white-space: normal;
+    background: none;
+    border-radius: 0;
+    padding: 0;
+}
+.clone-dialog .clone-detected {
+    color: #2c3a12;
+    font-weight: 550;
+}
+.clone-dialog button {
+    justify-content: center;
+    overflow-wrap: anywhere;
+}
+.clone-dialog button:not(.primary) {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: #f3f5f1;
+    color: var(--ink);
+    border-radius: 8px;
+    padding: 9px 12px;
+}
+.clone-dialog .clone-options button {
+    flex: 1 1 auto;
+    white-space: nowrap;
+}
+.clone-dialog button[aria-pressed='true'] {
+    background: #191b18;
+    color: white;
+}
+.clone-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+}
+dialog.clone-dialog label.clone-consent,
+dialog.clone-dialog .clone-uses label {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    font-weight: 450;
+}
+.clone-dialog .clone-uses {
+    grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+}
+.clone-dialog .clone-uses small {
+    grid-column: 1 / -1;
+}
+.clone-dialog input[type='checkbox'] {
+    width: 16px;
+    height: 16px;
+    margin: 2px 0 0;
+    flex: none;
+    accent-color: #20241f;
+}
+.clone-dialog .clone-drop {
+    position: relative;
+    place-items: center;
+    text-align: center;
+    border: 1px dashed #899381;
+    padding: 18px;
+    border-radius: 10px;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+.clone-dialog .clone-drop:focus-within {
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
+}
+.clone-dialog .clone-drop[data-dragging] {
+    background: #f4fbe8;
+    border-color: #4f7a12;
+}
+.clone-dialog video {
+    display: block;
+    width: 100%;
+    max-height: 220px;
+    background: black;
+    border-radius: 10px;
+}
+.clone-summary {
+    display: grid;
+    gap: 6px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: #f6f7f4;
+}
+.clone-summary div {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+.clone-summary dt {
+    font-weight: 600;
+    font-size: 13px;
+}
+.clone-dialog details {
+    margin-top: 14px;
+    overflow-wrap: anywhere;
+}
+.clone-dialog summary {
+    cursor: pointer;
+    font-weight: 600;
+}
+.clone-dialog pre {
+    white-space: pre-wrap;
+    max-height: 240px;
+    overflow: auto;
+    background: #f5f6f4;
+    padding: 12px;
+}
+.clone-state {
+    font-weight: 650;
+    color: var(--ink) !important;
+}
+.clone-stages {
+    display: grid;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    color: #62675e;
+}
+.clone-stages li,
+.clone-stages li[data-state] {
+    color: #62675e;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+}
+.clone-stages li::before {
+    content: '';
+    width: 10px;
+    height: 10px;
+    flex: none;
+    border-radius: 50%;
+    border: 2px solid #aab1a3;
+}
+.clone-stages li[data-state='done']::before {
+    background: #4f7a12;
+    border-color: #4f7a12;
+}
+.clone-stages li[data-state='current'] {
+    font-weight: 700;
+    color: #171b14;
+}
+.clone-stages li[data-state='current']::before {
+    border-color: #171b14;
+    background: var(--lime);
+}
+.clone-stages li[data-state='stopped'] {
+    color: #a22617;
+    font-weight: 650;
+}
+.clone-stages li[data-state='stopped']::before {
+    border-color: #a22617;
+}
+.clone-result {
+    font-weight: 650;
+    color: var(--ink);
+}
+.clone-dialog [role='alert'],
+.clone-error {
+    margin-top: 12px;
+    color: #a22617;
+}
+.clone-error {
+    display: grid;
+    gap: 8px;
+}
+.clone-error p {
+    color: #a22617;
+}
+.clone-saved:empty {
+    display: none;
+}
+.clone-saved {
+    margin-top: 12px !important;
+    color: #2c3a12 !important;
+}
+@media (max-width: 560px) {
+    dialog.clone-dialog {
+        padding: 16px;
+    }
+    .clone-dialog :is(input, select, textarea) {
+        font-size: 16px !important;
+    }
+    .clone-grid {
+        grid-template-columns: 1fr;
+    }
+    .studio .clone-activity {
+        width: 100%;
+    }
+}
