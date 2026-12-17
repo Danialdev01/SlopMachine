@@ -1,0 +1,38 @@
+{
+  "_readme": "Your identity for the Master animated shorts skill. The skill fills this in on first use (as brand.json) by asking you; edit brand.json any time to change an answer. Everything not in this file is the locked look and stays the same for every buyer.",
+  "channel": {
+    "name": "",
+    "handle": ""
+  },
+  "host": {
+    "use_host": true,
+    "name": "",
+    "role": "Optional recurring host who can open or appear in shorts. Built on the locked body plan; only these fields change.",
+    "head_shape": "wide bean | rounded square | egg",
+    "head_tilt_deg": 3,
+    "hero_marker": "",
+    "costume": "",
+    "colors": { "head": "#FCF9F4", "body": "", "accent": "", "line": "#160C0E" },
+    "default_expression": "smug (half eyes, smirk)",
+    "signature_expression": ""
+  },
+  "voice": {
+    "provider": "ElevenLabs | other",
+    "voice_name": "",
+    "voice_id": "",
+    "model": "",
+    "accent": "American",
+    "persona": "young adult male, warm and conversational, like telling a friend something wild",
+    "language": "English",
+    "commercial_use_confirmed": false
+  },
+  "format": {
+    "width": 1080,
+    "height": 1920,
+    "fps": 30
+  },
+  "workspace": {
+    "projects_folder": "",
+    "renders_folder": ""
+  }
+}
