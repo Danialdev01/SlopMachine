@@ -1,11 +1,21 @@
 import { ArrowRight, ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import { Modal } from '../../DraftForm'
-import { Problem, Progress, Voice } from './parts'
+import { AskAi, VoicePicker } from './Ai'
+import { Problem, Progress } from './parts'
 import { active, type StepProps } from './types'
 
 /** Step 3: one still per shot. Approving them starts the video. */
-export function Preview({ data, film, act, busy, go }: StepProps) {
+export function Preview({
+    data,
+    film,
+    act,
+    busy,
+    go,
+    ai,
+    ask,
+    narration,
+}: StepProps) {
     const [open, setOpen] = useState<number>()
     const shots = film.plan?.shots ?? []
     const frame = (i: number) => film.previews.find((p) => p.shot === i)?.url
@@ -161,7 +171,21 @@ export function Preview({ data, film, act, busy, go }: StepProps) {
                     </div>
                 </Modal>
             )}
-            {film.previews.length > 0 && <Voice voice={data.voice} />}
+            {shots.length > 0 && (
+                <AskAi
+                    task="look"
+                    shots={shots.length}
+                    note="Changed shots are marked out of date. Update the preview to see them."
+                    {...{ data, film, act, busy, ai, ask }}
+                />
+            )}
+            {film.previews.length > 0 && (
+                <VoicePicker
+                    data={data}
+                    narration={narration}
+                    disabled={locked}
+                />
+            )}
             {film.previews.length > 0 && (
                 <div className="create-bar">
                     <p data-hint>
@@ -193,8 +217,14 @@ export function Preview({ data, film, act, busy, go }: StepProps) {
                             className="primary"
                             disabled={locked || film.preview_stale}
                             onClick={() =>
-                                act('approve', { version: film.version }, () =>
-                                    go('generate'),
+                                act(
+                                    'approve',
+                                    {
+                                        version: film.version,
+                                        voice: narration.voice,
+                                        voice_model: narration.model,
+                                    },
+                                    () => go('generate'),
                                 )
                             }
                         >

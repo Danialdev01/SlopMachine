@@ -1,9 +1,19 @@
 import { ArrowRight } from 'lucide-react'
-import { Problem, Progress, Voice } from './parts'
+import { AskAi, VoicePicker } from './Ai'
+import { Problem, Progress } from './parts'
 import { active, type StepProps } from './types'
 
 /** Step 4: the video is drawn and voiced. Counts come from the worker. */
-export function Generate({ data, film, act, busy, go }: StepProps) {
+export function Generate({
+    data,
+    film,
+    act,
+    busy,
+    go,
+    ai,
+    ask,
+    narration,
+}: StepProps) {
     const job = film.job?.kind === 'video' ? film.job : null
     const working = active(film.job)
     const approved = film.approved !== null && film.approved === film.version
@@ -58,7 +68,7 @@ export function Generate({ data, film, act, busy, go }: StepProps) {
                                       ? 'Watch it, download it and copy the post text.'
                                       : 'The preview is approved.'}
                             </p>
-                            {current && job?.state === 'succeeded' ? (
+                            {current && (!job || job.state === 'succeeded') ? (
                                 <button
                                     type="button"
                                     className="primary"
@@ -72,7 +82,12 @@ export function Generate({ data, film, act, busy, go }: StepProps) {
                                     type="button"
                                     className="primary"
                                     disabled={busy || working}
-                                    onClick={() => act('video')}
+                                    onClick={() =>
+                                        act('video', {
+                                            voice: narration.voice,
+                                            voice_model: narration.model,
+                                        })
+                                    }
                                 >
                                     {job?.state === 'failed'
                                         ? 'Try again'
@@ -82,7 +97,29 @@ export function Generate({ data, film, act, busy, go }: StepProps) {
                         </section>
                     </>
                 )}
-                <Voice voice={data.voice} />
+                {!(job && working) && (
+                    <>
+                        <VoicePicker
+                            data={data}
+                            narration={narration}
+                            disabled={busy || working}
+                        />
+                        {approved && (
+                            <AskAi
+                                task="voice"
+                                note={
+                                    narration.voice === 'elevenlabs' &&
+                                    /v[34]$/.test(narration.model)
+                                        ? current
+                                            ? 'Make the video again to hear the new directions.'
+                                            : undefined
+                                        : 'Only ElevenLabs v3 and v4 follow voice directions.'
+                                }
+                                {...{ data, film, act, busy, ai, ask }}
+                            />
+                        )}
+                    </>
+                )}
             </div>
         </div>
     )

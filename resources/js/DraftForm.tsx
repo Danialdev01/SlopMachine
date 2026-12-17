@@ -5,10 +5,13 @@ import type { Brand, Item } from './types'
 export function Modal({
     name,
     close,
+    stay = false,
     children,
 }: {
     name: string
     close: () => void
+    /** Keep the dialog open when its backdrop is clicked. */
+    stay?: boolean
     children: ReactNode
 }) {
     const ref = useRef<HTMLDialogElement>(null)
@@ -30,7 +33,7 @@ export function Modal({
             aria-label={name}
             onCancel={close}
             onClick={(e) => {
-                if (e.target === ref.current) close()
+                if (!stay && e.target === ref.current) close()
             }}
         >
             <div className="modal">

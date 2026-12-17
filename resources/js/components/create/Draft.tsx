@@ -1,6 +1,7 @@
 import { ArrowRight, ChevronDown } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { planApi } from '../../planApi'
+import { AiPicker, AskAi } from './Ai'
 import { CopyButton, Problem, Progress, Select } from './parts'
 import {
     active,
@@ -25,6 +26,8 @@ export function Draft({
     act,
     busy,
     go,
+    ai,
+    ask,
     show,
     errors,
     changed,
@@ -44,8 +47,20 @@ export function Draft({
 }) {
     const job = film.job
     const working = active(job)
-    const writer = data.writers.find((w) => w.id === film.writer)
-    const manual = film.writer === 'manual' || writer?.kind === 'manual'
+    const saved = data.writers.find((w) => w.id === film.writer)
+    const writer =
+        data.writers.find((w) => w.id === ai.writer) ??
+        data.writers.find((w) => w.kind === 'manual')
+    const manual = writer?.kind === 'manual'
+    const choice = { writer: writer?.id, model: ai.model }
+    const picker = (
+        <AiPicker
+            writers={data.writers}
+            ai={ai}
+            manual
+            disabled={busy || working}
+        />
+    )
     const [template, setTemplate] = useState(
         film.template ?? data.templates.find((t) => t.ready)?.id ?? '',
     )
@@ -55,7 +70,7 @@ export function Draft({
             <Progress
                 job={job!}
                 title="Researching and writing"
-                note={`${writer?.name ?? 'The AI'} is checking facts and writing the script. You can leave this page.`}
+                note={`${saved?.name ?? 'The AI'} is checking facts and writing the script. You can leave this page.`}
                 cancel={() => act('cancel')}
                 busy={busy}
             />
@@ -66,15 +81,8 @@ export function Draft({
             <button
                 type="button"
                 className="create-button"
-                onClick={() => go('idea')}
-            >
-                Change the AI
-            </button>
-            <button
-                type="button"
-                className="create-button"
-                disabled={busy || working}
-                onClick={() => act('draft')}
+                disabled={busy || working || !writer?.ready}
+                onClick={() => act('draft', choice)}
             >
                 Try again
             </button>
@@ -83,8 +91,19 @@ export function Draft({
     const problem = failed && !manual && (
         <Problem action={again}>{job.error ?? 'The draft failed.'}</Problem>
     )
-    if (manual && (pasting || !film.plan))
+    if (pasting || (manual && !film.plan))
         return (
+            <>
+            {!film.plan && (
+                <div className="create-pick">
+                    {picker}
+                    <p className="create-note">
+                        {data.writers.some((w) => w.ready && w.kind !== 'manual')
+                            ? 'Choose a connected AI to write the draft here, or copy the prompt yourself.'
+                            : 'Connect an AI to write the draft here, or copy the prompt yourself.'}
+                    </p>
+                </div>
+            )}
             <Paste
                 film={film}
                 error={errors.reply}
@@ -97,10 +116,12 @@ export function Draft({
                 }
                 back={film.plan ? () => setPasting(false) : undefined}
             />
+            </>
         )
     if (!film.plan)
         return (
             <>
+                {picker}
                 {problem}
                 {!problem && (
                     <section className="create-empty">
@@ -116,10 +137,10 @@ export function Draft({
                         <button
                             type="button"
                             className="primary"
-                            disabled={busy}
-                            onClick={() => act('draft')}
+                            disabled={busy || !writer?.ready}
+                            onClick={() => act('draft', choice)}
                         >
-                            Write the draft
+                            Research and write the draft
                         </button>
                     </section>
                 )}
@@ -162,10 +183,19 @@ export function Draft({
             }}
         >
             {problem}
+            <AskAi
+                task="script"
+                {...{ data, film, act, busy, ai, ask }}
+            />
             {working && (
                 <p className="create-note">
                     You can edit again when the{' '}
-                    {job!.kind === 'video' ? 'video' : 'preview'} is done.
+                    {job!.kind === 'ask'
+                        ? 'AI'
+                        : job!.kind === 'video'
+                          ? 'video'
+                          : 'preview'}{' '}
+                    is done.
                 </p>
             )}
             <div className="create-columns">
@@ -343,6 +373,23 @@ export function Draft({
                             ? 'The preview matches this draft.'
                             : 'Next, see a still of every shot.'}
                 </p>
+                {!manual && !changed && (
+                    <button
+                        type="button"
+                        className="create-button"
+                        disabled={busy || working || !writer?.ready}
+                        onClick={() => {
+                            if (
+                                confirm(
+                                    'Write a whole new draft? It replaces this script and storyboard.',
+                                )
+                            )
+                                act('draft', choice)
+                        }}
+                    >
+                        Start over
+                    </button>
+                )}
                 {manual && !changed && (
                     <button
                         type="button"

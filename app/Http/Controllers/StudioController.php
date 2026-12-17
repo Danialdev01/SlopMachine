@@ -26,6 +26,7 @@ use App\Services\Runs;
 use App\Services\Scheduling\Calendar;
 use App\Services\Spend;
 use App\Services\Studio;
+use App\Services\SubscriptionLogin;
 use App\Services\Templates\Library;
 use App\Services\Workflow;
 use App\Services\YouTube;
@@ -131,8 +132,8 @@ class StudioController extends Controller
                                 ...(isset(Writers::API[$row->platform]) ? ['used' => Services::used($brand->workspace_id, $row->platform), 'cap' => Services::cap($row->platform)] : [])];
                         }
                         unset($row->settings, $row->secret);
-                        if ($currentPage === 'AI providers' && $row->platform === 'codex') {
-                            $row->connected = CodexSubscription::connected($row->id);
+                        if ($currentPage === 'AI providers' && isset(SubscriptionLogin::TOOLS[$row->platform])) {
+                            $row->connected = SubscriptionLogin::TOOLS[$row->platform]::ready($row->id);
                         }
                         // PLAN2-08: clone analysis readiness per planner profile, never pooled across profiles.
                         if ($currentPage === 'AI providers' && in_array($row->platform, ['codex', 'claude-code', ...ApiKeyPlanner::PROVIDERS], true)) {
@@ -155,6 +156,9 @@ class StudioController extends Controller
             ] : null,
             'projects' => $request->is('videos') ? ProjectScripts::projects($brand)->get(['p.id', 'i.premise', 'p.revision']) : [],
             'drafts' => $page->items(),
+            // New video work, shown before the first page of older drafts. Films cannot be archived.
+            'films' => in_array($currentPage, ['Overview', 'Videos'], true) && ! $request->route('project') && $status !== 'archived' && $page->currentPage() === 1
+                ? Films::cards($brand, $term, $status === 'draft', $currentPage === 'Overview' ? 4 : null) : [],
             'pagination' => ['page' => $page->currentPage(), 'last' => $page->lastPage(), 'total' => $page->total()],
             'formats' => SaveDraft::FORMATS, 'platforms' => SaveDraft::PLATFORMS,
             'figures' => Studio::figures($brand),
@@ -209,6 +213,11 @@ class StudioController extends Controller
                 if (filled($data['replace'] ?? null)) {
                     abort_unless(DB::table('studio_connections')->where('brand_id', $brand->id)->where('platform', $data['platform'])->where('id', $data['replace'])
                         ->update(['label' => $data['label'], 'secret' => Crypt::encryptString($data['secret']), 'updated_at' => now()]), 404);
+                    if ($data['platform'] === 'claude-code') {
+                        // The token replaces this profile's sign-in, so it never has two identities.
+                        SubscriptionLogin::cancel($data['replace']);
+                        ClaudeSubscription::forget($data['replace']);
+                    }
                     Studio::audit($request, 'connection.replace', $brand, $data['replace']);
 
                     return;
@@ -235,14 +244,14 @@ class StudioController extends Controller
     public function destroyConnection(Request $request, string $id): RedirectResponse
     {
         return $this->audited($request, 'connection.delete', $id, function () use ($request, $id) {
-            $lock = Cache::lock('codex-profile:'.$id, 300);
-            if (! $lock->get(function () use ($request, $id) {
-                $brand = $this->destination($request);
-                $query = DB::table('studio_connections')->where('brand_id', $brand->id)->where('id', $id);
-                $row = $query->first();
-                abort_unless($row, 404);
-                if ($row->platform === 'codex') {
-                    CodexSubscription::forget($id);
+            $brand = $this->destination($request);
+            $query = DB::table('studio_connections')->where('brand_id', $brand->id)->where('id', $id);
+            $row = $query->first();
+            abort_unless($row, 404);
+            if (! Cache::lock(SubscriptionLogin::lock($row), 300)->get(function () use ($request, $id, $brand, $query, $row) {
+                if (isset(SubscriptionLogin::TOOLS[$row->platform])) {
+                    SubscriptionLogin::cancel($id);
+                    SubscriptionLogin::TOOLS[$row->platform]::forget($id);
                 }
                 DB::transaction(function () use ($query, $request, $brand, $id) {
                     abort_unless($query->delete(), 404);
@@ -256,6 +265,73 @@ class StudioController extends Controller
 
             return back();
         });
+    }
+
+    /** Start a browser sign-in with the vendor's own CLI. Replaces any attempt still open for this profile. */
+    public function startLogin(Request $request, string $id): JsonResponse
+    {
+        return $this->audited($request, 'connection.login', $id, function () use ($request, $id) {
+            $brand = $this->destination($request);
+            $login = SubscriptionLogin::start($this->subscription($brand, $id), $request->user()->id);
+            Studio::audit($request, 'connection.login', $brand, $id);
+
+            return $this->secretJson($login);
+        });
+    }
+
+    public function readLogin(Request $request, string $id, string $attempt): JsonResponse
+    {
+        return $this->secretJson(SubscriptionLogin::read($this->subscription(Studio::current($request), $id), $attempt, $request->user()->id));
+    }
+
+    public function submitLogin(Request $request, string $id, string $attempt): JsonResponse
+    {
+        $code = (string) $request->validate(['code' => 'required|string|max:4096'])['code'];
+
+        return $this->secretJson(SubscriptionLogin::submit($this->subscription($this->destination($request), $id), $attempt, $request->user()->id, $code));
+    }
+
+    public function cancelLogin(Request $request, string $id, string $attempt): JsonResponse
+    {
+        $row = $this->subscription($this->destination($request), $id);
+        SubscriptionLogin::read($row, $attempt, $request->user()->id);
+        SubscriptionLogin::cancel($row->id);
+
+        return $this->secretJson(null, 204);
+    }
+
+    /** Forget the sign-in and any saved token. The profile stays, so films keep their AI choice. */
+    public function signOut(Request $request, string $id): RedirectResponse
+    {
+        return $this->audited($request, 'connection.logout', $id, function () use ($request, $id) {
+            $brand = $this->destination($request);
+            $row = $this->subscription($brand, $id);
+            if (! Cache::lock(SubscriptionLogin::lock($row), 60)->get(function () use ($request, $brand, $row) {
+                SubscriptionLogin::cancel($row->id);
+                SubscriptionLogin::TOOLS[$row->platform]::forget($row->id);
+                DB::table('studio_connections')->where('id', $row->id)->update(['secret' => null, 'updated_at' => now()]);
+                Studio::audit($request, 'connection.logout', $brand, $row->id);
+
+                return true;
+            })) {
+                throw ValidationException::withMessages(['connection' => 'This account is busy. Try again shortly.']);
+            }
+
+            return back();
+        });
+    }
+
+    private function subscription(object $brand, string $id): object
+    {
+        $row = DB::table('studio_connections')->where('brand_id', $brand->id)->whereIn('platform', array_keys(SubscriptionLogin::TOOLS))->find($id);
+        abort_unless($row, 404);
+
+        return $row;
+    }
+
+    private function secretJson(?array $login, int $status = 200): JsonResponse
+    {
+        return response()->json($login === null ? null : ['login' => $login], $status)->header('Cache-Control', 'no-store');
     }
 
     /** Read-only connection test. ElevenLabs reports remaining credits; Modal reports its renderer version. */

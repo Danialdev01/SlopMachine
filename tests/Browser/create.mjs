@@ -40,6 +40,10 @@ const env = {
     YOUTUBE_API_PUBLISHING: "true",
     YOUTUBE_PUBLIC_RELEASE: "false",
     OUTBOUND_PAUSED: "false",
+    CLAUDE_BINARY: tmp + "/claude",
+    ...(process.env.FILM3D_FULL
+        ? {}
+        : { FILM_WORKER: resolve("tests/Fixtures/film-worker.py") }),
     BROWSER_PASSWORD: randomBytes(24).toString("hex"),
 };
 const php = (code) =>
@@ -60,6 +64,27 @@ let browser, server;
 try {
     mkdirSync(tmp + "/storage/framework/views", { recursive: true });
     writeFileSync(env.DB_DATABASE, "", { mode: 0o600 });
+    // A stand-in Claude that answers each kind of request in its own format.
+    writeFileSync(
+        env.CLAUDE_BINARY,
+        "#!/usr/bin/env php\n<?php\n" +
+            String.raw`
+$asked = stream_get_contents(STDIN);
+$reply = match (true) {
+    str_contains($asked, 'Improve the idea') => ['title'=>'Bread that bakes itself','description'=>'Why a loaf keeps cooking after the oven.'],
+    str_contains($asked, 'Change only the pictures') => ['shots'=>[['shot'=>1,'camera'=>['move'=>'orbit']]]],
+    str_contains($asked, 'Direct the narrator') => ['shots'=>[['shot'=>1,'direction'=>'hushed and curious']]],
+    str_contains($asked, 'Write the post text') => ['title'=>'Fresh title','titles'=>['A','B','C'],'caption'=>'Fresh caption?','hashtags'=>['bread']],
+    default => ['title'=>str_contains($asked, 'Make one change') ? 'Changed by AI' : 'Scripted by AI'] + json_decode(file_get_contents(__DIR__.'/plan.json'), true),
+};
+echo json_encode(['type'=>'result','subtype'=>'success','is_error'=>false,'result'=>json_encode($reply)]);
+`,
+        { mode: 0o700 },
+    );
+    writeFileSync(
+        tmp + "/plan.json",
+        readFileSync("workers/film3d/tests/fixtures/short.en.json", "utf8"),
+    );
     php(String.raw`
 if (Artisan::call('migrate', ['--force'=>true]) !== 0) exit(3);
 App\Services\OwnerProvisioner::create('Studio Owner','test@example.test',getenv('BROWSER_PASSWORD'));
@@ -134,16 +159,45 @@ DB::table('brands')->insert([...$brand,'id'=>(string) Illuminate\Support\Str::uu
             "Overflow at " + width,
         );
     };
+    // Nobody runs a queue here: asking for work has to start it.
+    let last = "";
     const finish = async () => {
-        await has("Waiting to start");
-        php(String.raw`
-if (!getenv('FILM3D_FULL')) config(['films.worker'=>base_path('tests/Fixtures/film-worker.py')]);
-Artisan::call('queue:work', ['--once'=>true]);
-if(DB::table('film_jobs')->orderByDesc('id')->first()->state !== 'succeeded') throw new Exception('Film job failed');
-`);
-        await page.waitForFunction(
-            () => !document.querySelector(".create-progress"),
-        );
+        for (let i = 0; i < (process.env.FILM3D_FULL ? 1e5 : 100); i++) {
+            const job = JSON.parse(
+                php(
+                    "echo json_encode(DB::table('film_jobs')->orderByDesc('id')->first(['id','state','error']));",
+                ).toString(),
+            );
+            if (job && job.id !== last && !/queued|running/.test(job.state)) {
+                assert.equal(job.state, "succeeded", job.error);
+                last = job.id;
+                await page.waitForFunction(
+                    () => !document.querySelector(".create-progress"),
+                );
+                return;
+            }
+            await new Promise((done) => setTimeout(done, 200));
+        }
+        assert.fail("The work never started or never ended");
+    };
+    const shot = async (name) => {
+        if (!process.env.SHOT_DIR) return;
+        await page.waitForSelector('[role="status"]:not(:empty)', { hidden: true });
+        for (const width of [1440, 768, 390]) {
+            await fit(width);
+            await page.screenshot({
+                path: `${process.env.SHOT_DIR}/ai-${name}-${width}.png`,
+                fullPage: true,
+            });
+        }
+        await fit(1440);
+    };
+    const wish = async (task, text, go) => {
+        await visible(`[name=ask_${task}]`);
+        await page.type(`[name=ask_${task}]`, text);
+        await button(go);
+        await finish();
+        await has("The AI’s change is in.");
     };
     await fit(1440);
     await page.goto(base);
@@ -156,6 +210,70 @@ if(DB::table('film_jobs')->orderByDesc('id')->first()->state !== 'succeeded') th
     await page.type("[name=title]", "The bakery");
     await page.type("[name=description]", "Explain how residual heat works.");
     await button("Get the prompt");
+    await visible("[name=reply]");
+    // Leaving in the second step keeps the work as a draft that resumes there.
+    const resume = async (status) => {
+        await page.goto(base + "/videos?status=draft");
+        await has(status);
+        await fit(390);
+        if (process.env.SHOT_DIR)
+            for (const width of [1440, 768, 390]) {
+                await fit(width);
+                await page.screenshot({
+                    path: `${process.env.SHOT_DIR}/${status[0]}-${width}.png`,
+                });
+            }
+        await click(".cards a.video");
+    };
+    await resume("Research and draft");
+    await visible("[name=reply]");
+    await click(".create-steps li:first-child button");
+    await visible("[name=title]");
+    assert.deepEqual(
+        await page.$$eval("[name=title], [name=description]", (all) =>
+            all.map((e) => e.value),
+        ),
+        ["The bakery", "Explain how residual heat works."],
+    );
+    await click(".create-steps li:nth-child(2) button");
+    await visible("[name=reply]");
+    // Connect an AI, then use it in every step.
+    const ai = php(String.raw`
+$id=(string) Illuminate\Support\Str::uuid();
+DB::table('studio_connections')->insert(['id'=>$id,'brand_id'=>DB::table('films')->value('brand_id'),'platform'=>'claude-code','label'=>'Owner','secret'=>Crypt::encryptString('sk-ant-oat01-example-token-example'),'created_at'=>now(),'updated_at'=>now()]);
+echo $id;`).toString();
+    await page.reload();
+    await visible("[name=reply]");
+    await shot("draft-empty");
+    await page.select("[name=ai_provider]", ai);
+    await page.select("[name=ai_model]", "claude-haiku-5-5");
+    await has("No draft yet");
+    await click(".create-steps li:first-child button");
+    assert.equal(
+        await page.$eval("[name=model]", (e) => e.value),
+        "claude-haiku-5-5",
+    );
+    await button("Improve with AI");
+    await finish();
+    await page.waitForFunction(
+        () =>
+            document.querySelector("[name=title]")?.value ===
+            "Bread that bakes itself",
+    );
+    await shot("idea");
+    await button("Put mine back");
+    assert.equal(
+        await page.$eval("[name=title]", (e) => e.value),
+        "The bakery",
+    );
+    await button("Research and write the draft");
+    await finish();
+    await has("Choose the opening");
+    await wish("script", "Make it funnier", "Change the draft");
+    await shot("draft");
+    php("DB::table('films')->update(['plan'=>null,'version'=>0,'writer'=>'manual','model'=>null]);DB::table('film_jobs')->delete();");
+    await page.goto(base + "/videos?status=draft");
+    await click(".cards a.video");
     await visible("[name=reply]");
     await page.type("[name=reply]", "{}");
     await button("Use this draft");
@@ -193,7 +311,17 @@ if(DB::table('film_jobs')->orderByDesc('id')->first()->state !== 'succeeded') th
     await page.waitForFunction(
         () => document.querySelector(".create-frame img")?.naturalWidth > 0,
     );
+    await resume("Preview");
+    await visible(".create-frame");
     await fit(390);
+    await fit(1440);
+    await wish("look", "More movement", "Change the pictures");
+    await has("Out of date");
+    await shot("preview");
+    await button("Undo");
+    await page.waitForFunction(
+        () => !document.body.innerText.includes("Out of date"),
+    );
     await button("Edit the draft");
     await visible("[name=line-2]");
     await page.type("[name=line-2]", " Again.");
@@ -211,6 +339,22 @@ if(DB::table('film_jobs')->orderByDesc('id')->first()->state !== 'succeeded') th
     await button("Approve and make the video");
     await visible(".create-progress");
     await finish();
+    await visible(".create-download a");
+    await wish("post", "Keep it short", "Write the post text");
+    await has("Fresh caption?");
+    assert(
+        !(await page.evaluate(() =>
+            document.body.innerText.includes("changed after this video"),
+        )),
+    );
+    await shot("publish");
+    await click(".create-steps li:nth-child(4) button");
+    await wish("voice", "Start hushed", "Direct the voice");
+    await has("Ready to make the video");
+    await shot("generate");
+    await button("Undo");
+    await has("Ready to make the video");
+    await click(".create-steps li:nth-child(5) button");
     await visible(".create-download a");
     await fit(320);
     await fit(1440);

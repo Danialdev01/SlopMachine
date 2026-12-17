@@ -1,6 +1,7 @@
 import { router, usePage } from '@inertiajs/react'
 import { ArrowRight, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
+import { usable } from '../components/create/Ai'
 import { Draft } from '../components/create/Draft'
 import { Generate } from '../components/create/Generate'
 import { Idea } from '../components/create/Idea'
@@ -11,11 +12,14 @@ import {
     active,
     stepNames,
     steps,
+    taskStep,
     type Act,
     type CreateData,
     type Film,
     type FilmPlan,
+    type Narration,
     type Step,
+    type Task,
 } from '../components/create/types'
 import { useStudio } from '../context'
 import { planApi } from '../planApi'
@@ -26,13 +30,20 @@ const finished = {
     draft: 'The draft is ready',
     preview: 'The preview is ready',
     video: 'The video is ready',
+    ask: 'The AI is done',
 }
 
 /** Where the work is: the step a running or failed job belongs to, else the furthest one. */
 function landing(film: Film | null): Step {
     if (!film) return 'idea'
-    if (active(film.job) || film.job?.state === 'failed')
-        return film.job!.kind === 'video' ? 'generate' : film.job!.kind
+    const { job } = film
+    if (job?.task === 'idea' && !film.plan) return 'idea'
+    if (job && (active(job) || job.state === 'failed'))
+        return job.kind === 'ask'
+            ? taskStep[job.task!]
+            : job.kind === 'video'
+              ? 'generate'
+              : job.kind
     return film.step
 }
 
@@ -102,6 +113,18 @@ function Room({ data }: { data: CreateData }) {
     const [requests, setRequests] = useState(0)
     const busy = requests > 0
     const [seen, setSeen] = useState<object>()
+    const [picked, pick] = useState({
+        writer: data.film?.writer ?? '',
+        model: data.film?.model ?? '',
+    })
+    const ai = {
+        ...picked,
+        set: (writer: string, model: string) => pick({ writer, model }),
+    }
+    const [narration, narrate] = useState<Pick<Narration, 'voice' | 'model'>>({
+        voice: data.voice.reason ? 'studio' : 'elevenlabs',
+        model: data.voice.model ?? data.voice.models[0].id,
+    })
     const open = film?.step ?? 'idea'
     const view = steps[Math.min(steps.indexOf(wanted), steps.indexOf(open))]
     const job = film?.job ?? null
@@ -176,6 +199,16 @@ function Room({ data }: { data: CreateData }) {
                   'put',
               )
             : then?.()
+    const ask = (task: Task, wish: string, shots?: number[]) => {
+        const chosen = usable(data.writers, ai)
+        if (!chosen) return
+        const { writer, model } = chosen
+        save(() =>
+            act('ask', { task, wish, shots, writer: writer.id, model }, () =>
+                pick({ writer: writer.id, model }),
+            ),
+        )
+    }
     const show = (step: Step) => {
         setSeen(errors)
         setWanted(step)
@@ -191,11 +224,31 @@ function Room({ data }: { data: CreateData }) {
     const general =
         errors !== seen &&
         view !== 'idea' &&
-        (errors.film ?? errors.brand_id ?? errors.template ?? errors.shots)
+        (errors.film ?? errors.brand_id ?? errors.template ??
+            errors.shots ??
+            errors.writer ??
+            errors.model ??
+            errors.wish ??
+            errors.voice)
     const unfinished = data.films.filter(
         (f) => f.id !== film?.id && (f.step !== 'publish' || f.busy),
     )
-    const common = { data, film: film!, act, busy, go }
+    const common = {
+        data,
+        film: film!,
+        act,
+        busy,
+        go,
+        ai,
+        ask,
+        narration: {
+            ...narration,
+            set: (voice: Narration['voice'], model: string) =>
+                narrate({ voice, model }),
+        },
+    }
+    const improved =
+        job?.task === 'idea' && job.state === 'succeeded' ? job.id : 'idea'
     return (
         <div className="create">
             {!film && unfinished.length > 0 && (
@@ -247,11 +300,19 @@ function Room({ data }: { data: CreateData }) {
             {lost && <Problem>{lost}</Problem>}
             {view === 'idea' && (
                 <Idea
+                    key={improved}
                     data={data}
                     film={film}
+                    act={act}
+                    busy={busy}
+                    ai={ai}
                     guard={setTyping}
                     next={(saved, byHand) => {
                         setPasting(byHand)
+                        pick({
+                            writer: saved.writer ?? '',
+                            model: saved.model ?? '',
+                        })
                         setWanted('draft')
                         window.scrollTo(0, 0)
                         if (!byHand)

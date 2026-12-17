@@ -170,7 +170,7 @@ class WritersTest extends TestCase
         $keys = array_map(fn ($platform) => $this->connect($platform), array_keys(Writers::API));
         $this->assertCount(7, Writers::options($this->brand));
         $this->assertSame('Sign in to Codex in AI providers first.', $this->option($codex)['reason']);
-        $this->assertSame('Add a Claude sign-in token in AI providers first.', $this->option($empty)['reason']);
+        $this->assertSame('Sign in to Claude in AI providers first.', $this->option($empty)['reason']);
         $this->assertTrue($this->option($claude)['ready']);
         $this->assertStringNotContainsString(self::TOKEN, json_encode(Writers::options($this->brand)));
 
@@ -427,7 +427,15 @@ class WritersTest extends TestCase
         $this->assertNotContains('Private prompt', $seen['argv']);
         $this->assertSame($seen['cwd'], $seen['env']['HOME']);
 
-        foreach ([[$line(['type' => 'item.started', 'item' => ['type' => 'command_execution']]).$answer, 'codex_error'],
+        // Warnings and a connection Codex recovered from do not discard a finished answer.
+        DB::table('studio_connections')->where('id', $id)->delete();
+        $warnings = $line(['type' => 'item.completed', 'item' => ['type' => 'error', 'message' => 'Model metadata not found. Defaulting to fallback metadata.']])
+            .$line(['type' => 'error', 'message' => 'Reconnecting... 2/5 (stream disconnected)']);
+        $id = $this->fakeCodex($warnings.$answer);
+        $this->assertSame('The film', Writers::write($this->brand, $id, 'gpt-6.3-astra', 'Private prompt', [], 'x'));
+
+        foreach ([[$warnings, 'codex_error'], [$line(['type' => 'item.completed', 'item' => ['type' => 'agent_message', 'text' => 'Half']]).$line(['type' => 'turn.failed', 'error' => ['message' => 'x']]), 'codex_error'],
+            [$line(['type' => 'item.started', 'item' => ['type' => 'command_execution']]).$answer, 'codex_error'],
             [$line(['type' => 'turn.failed', 'error' => ['message' => 'usage limit raw provider detail', 'resets_in_seconds' => 60]]), 'codex_quota']] as [$events, $reason]) {
             DB::table('studio_connections')->where('id', $id)->delete();
             $id = $this->fakeCodex($events);

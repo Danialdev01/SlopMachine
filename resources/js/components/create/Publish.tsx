@@ -1,9 +1,18 @@
 import { Download } from 'lucide-react'
+import { AskAi } from './Ai'
 import { CopyButton } from './parts'
 import { clock, type StepProps } from './types'
 
 /** Step 5: watch, download and copy the post text. Posting itself is done by hand for now. */
-export function Publish({ film, go }: StepProps) {
+export function Publish({
+    data,
+    film,
+    act,
+    busy,
+    go,
+    ai,
+    ask,
+}: StepProps) {
     const { video, plan } = film
     if (!video) return null
     const text: [string, string][] = plan
@@ -62,6 +71,12 @@ export function Publish({ film, go }: StepProps) {
                             </div>
                         ))}
                 </dl>
+                {plan && (
+                    <AskAi
+                        task="post"
+                        {...{ data, film, act, busy, ai, ask }}
+                    />
+                )}
                 <section className="create-later">
                     <h3>Direct publishing is coming soon</h3>
                     <p>

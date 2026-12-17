@@ -7,7 +7,7 @@ import { Pager, VideoToolbar } from '../Filters'
 
 /** Search, status and page live in the URL so deep links and Back work. */
 export function Videos() {
-    const { brand, projects, drafts, pagination, demo, busy, setBusy } =
+    const { brand, projects, drafts, films, pagination, demo, busy, setBusy } =
         useStudio()
     const { searchParams } = new URL(usePage().url, window.location.origin)
     const [query, setQuery] = useState(searchParams.get('q') ?? '')
@@ -59,7 +59,7 @@ export function Videos() {
             />
             <div aria-busy={busy}>
                 {busy && <p aria-live="polite">Loading drafts…</p>}
-                <VideoCards items={[...drafts, ...examples]} />
+                <VideoCards films={films} items={[...drafts, ...examples]} />
             </div>
             <Pager
                 page={pagination.page}

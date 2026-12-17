@@ -137,6 +137,8 @@ export type StudioProps = {
     brand: Brand
     claimCount: number
     drafts: Draft[]
+    /** New video work. Only on Overview and the first page of Videos. */
+    films: import('./components/create/types').FilmCard[]
     pagination: Pagination
     formats: string[]
     platforms: string[]

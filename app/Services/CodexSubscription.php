@@ -11,12 +11,15 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Str;
-use Symfony\Component\Process\ExecutableFinder;
 use Symfony\Component\Process\Process;
 use Throwable;
 
 class CodexSubscription
 {
+    use SubscriptionHome;
+
+    private const TOOL = 'codex';
+
     /** Models offered for film writing. */
     public const MODELS = ['gpt-6.3-astra' => 'GPT-6.3 Astra', 'gpt-6.2-sol' => 'GPT-6.2 Sol', 'gpt-6.1-terra' => 'GPT-6.1 Terra'];
 
@@ -32,7 +35,7 @@ class CodexSubscription
         if (! config('studio.research.clone_ai')) {
             return new PlannerStatus('disabled', 'Automatic analysis is off (CLONE_AI). Use the manual import, or enable it after reviewing Codex usage terms.', $text);
         }
-        if (! self::binary()) {
+        if (! self::installed()) {
             return self::observe($brand, $profile, new PlannerStatus('cli_absent', 'Install the Codex CLI on the studio server. No other account or API key is used instead.', $text));
         }
         $version = self::version();
@@ -44,7 +47,7 @@ class CodexSubscription
             return self::observe($brand, $profile, new PlannerStatus('unsupported_capability', 'This adapter sends text evidence only. Frame analysis is unsupported, so no visual claims are accepted from Codex.', $text, detail: 'vision'), $version);
         }
         if (! self::connected($profile->id)) {
-            return self::observe($brand, $profile, new PlannerStatus('login_missing', 'Sign in again with php artisan studio:codex-login '.$profile->id.' on the studio server. Work for this profile pauses until then.', $text), $version);
+            return self::observe($brand, $profile, new PlannerStatus('login_missing', 'Sign in to this profile in AI providers. Its work pauses until then.', $text), $version);
         }
         $last = DB::table('planner_probes')->where('brand_id', $brand->id)->where('connection_id', $profile->id)->first();
         $reset = $last?->reset_at ? Carbon::parse($last->reset_at) : null;
@@ -76,13 +79,6 @@ class CodexSubscription
             : DB::table('planner_probes')->insert([...$values, 'connection_id' => $profile->id, 'created_at' => now()]);
 
         return new PlannerStatus($status->code, $status->remedy, $status->capabilities, $status->resetAt, now()->toIso8601String(), $status->detail);
-    }
-
-    private static function binary(): bool
-    {
-        $binary = config('services.codex.binary', 'codex');
-
-        return str_starts_with($binary, '/') ? is_file($binary) && is_executable($binary) : (new ExecutableFinder)->find($binary) !== null;
     }
 
     public static function version(): ?string
@@ -117,7 +113,7 @@ class CodexSubscription
         try {
             if (! self::connected($profile->id)) {
                 self::observe($brand, $profile, new PlannerStatus('login_missing', ''));
-                throw new PlannerPaused('login_missing', 'The Codex sign-in for this profile expired. Sign in again with php artisan studio:codex-login '.$profile->id.', then retry.');
+                throw new PlannerPaused('login_missing', 'The Codex sign-in for this profile expired. Sign in again in AI providers, then retry.');
             }
             $run = self::exec($profile->id, $prompt);
             $limits = $run['limits'];
@@ -148,6 +144,7 @@ class CodexSubscription
             $home = self::home($id);
             File::ensureDirectoryExists($home, 0700);
             chmod($home, 0700);
+            Cache::forget('codex-connected:'.$id);
 
             return self::run($home, ['login', '--device-auth'], 900, display: $display)->isSuccessful()
                 && self::connected($id);
@@ -156,15 +153,21 @@ class CodexSubscription
         }
     }
 
-    public static function connected(string $id): bool
+    /** The CLI's own device code sign-in into a folder, for a detached process to drive. */
+    public static function signIn(string $home, string $work): Process
+    {
+        return self::command($home, $work, ['login', '--device-auth'], ['TERM=xterm-256color'])->setPty(Process::isPtySupported());
+    }
+
+    /** True only for a ChatGPT sign-in. An API key would bill per use. */
+    public static function signedIn(string $home): bool
     {
         try {
-            $home = self::home($id);
             if (! is_file($home.'/auth.json') || is_link($home.'/auth.json')) {
                 return false;
             }
 
-            $status = self::run($home, ['login', 'status'], 5);
+            $status = self::run($home, ['login', 'status'], 15);
 
             return $status->isSuccessful()
                 && trim($status->getErrorOutput().$status->getOutput()) === 'Logged in using ChatGPT';
@@ -187,9 +190,9 @@ class CodexSubscription
     }
 
     /** Film writing: the same locked-down run with a chosen model, reference pictures and web search. */
-    public static function write(string $id, string $model, #[\SensitiveParameter] string $prompt, array $images): string
+    public static function write(string $id, string $model, #[\SensitiveParameter] string $prompt, array $images, ?callable $tick = null): string
     {
-        $run = self::exec($id, $prompt, compact('model', 'images'));
+        $run = self::exec($id, $prompt, compact('model', 'images'), $tick);
         if ($run['answer'] !== null) {
             return $run['answer'];
         }
@@ -205,7 +208,7 @@ class CodexSubscription
      *
      * @return array{answer: ?string, quota: bool, reset: ?Carbon, limits: ?array{used:int, reset:?Carbon}}
      */
-    private static function exec(string $id, #[\SensitiveParameter] string $prompt, ?array $film = null): array
+    private static function exec(string $id, #[\SensitiveParameter] string $prompt, ?array $film = null, ?callable $tick = null): array
     {
         $out = ['answer' => null, 'quota' => false, 'reset' => null, 'limits' => null];
         try {
@@ -227,7 +230,7 @@ class CodexSubscription
                 $arguments[] = $feature;
             }
 
-            $result = self::run(self::home($id), [...$arguments, '-'], $film ? 900 : 120, $prompt);
+            $result = self::run(self::home($id), [...$arguments, '-'], $film ? 900 : 120, $prompt, tick: $tick);
             $answer = '';
             $completed = false;
             $resetFrom = fn (array $v) => match (true) {
@@ -249,10 +252,18 @@ class CodexSubscription
                         $out['reset'] = $resetFrom($error);
                     }
                     $completed = false;
-                    break;
+                    if ($type === 'turn.failed') {
+                        break;
+                    }
+
+                    // Codex also reports a dropped connection it then recovers from. Only turn.completed proves success.
+                    continue;
                 }
                 if (str_starts_with($type, 'item.')) {
                     $item = $event['item'];
+                    if ($item['type'] === 'error') {
+                        continue; // A warning shown to the person, not a tool or a failed turn.
+                    }
                     if (! in_array($item['type'], ['agent_message', 'reasoning', ...($film ? ['web_search'] : [])], true)) {
                         $completed = false;
                         break;
@@ -264,7 +275,7 @@ class CodexSubscription
                 $completed = $type === 'turn.completed';
             }
             if ($result->isSuccessful() && $completed && $answer !== '') {
-                $out['answer'] = $answer;
+                $out = [...$out, 'answer' => $answer, 'quota' => false, 'reset' => null];
             }
         } catch (Throwable) {
             // CLI errors and process exceptions may contain credentials or the prompt.
@@ -273,45 +284,38 @@ class CodexSubscription
         return $out;
     }
 
-    public static function forget(string $id): void
-    {
-        $home = self::home($id);
-        if (is_dir($home)) {
-            File::deleteDirectory($home);
-            if (is_dir($home)) {
-                throw new DomainException('Could not remove the local Codex sign-in.');
-            }
-        }
-    }
-
-    private static function home(string $id): string
-    {
-        $root = storage_path('app/private/codex');
-        if (! Str::isUuid($id) || is_link($root) || is_link($root.'/'.$id)) {
-            throw new DomainException('Invalid Codex connection.');
-        }
-
-        return $root.'/'.$id;
-    }
-
-    private static function run(string $home, array $arguments, int $timeout, #[\SensitiveParameter] ?string $input = null, ?callable $display = null): Process
+    private static function run(string $home, array $arguments, int $timeout, #[\SensitiveParameter] ?string $input = null, ?callable $display = null, ?callable $tick = null): Process
     {
         $work = storage_path('app/private').'/studio-'.Str::uuid();
         File::makeDirectory($work, 0700);
         try {
-            // Symfony Process inherits the parent environment. Start Codex with an allowlist.
-            $process = new Process([
-                '/usr/bin/env', '-i', 'PATH=/usr/local/bin:/usr/bin:/bin', 'HOME='.$work,
-                'CODEX_HOME='.$home, 'TMPDIR='.$work, 'LANG=C.UTF-8',
-                config('services.codex.binary', 'codex'),
-                '-c', 'cli_auth_credentials_store="file"', '-c', 'forced_login_method="chatgpt"',
-                '-c', 'model_provider="openai"', ...$arguments,
-            ], $work, null, $input, $timeout);
-            $process->run($display);
+            $process = self::command($home, $work, $arguments)->setInput($input)->setTimeout($timeout);
+            if ($tick) {
+                self::follow($process, $tick, fn (array $event) => match (($event['type'] ?? '').' '.($event['item']['type'] ?? '')) {
+                    'item.completed web_search' => 'search',
+                    'item.completed reasoning' => 'Thinking it through',
+                    'error ' => str_starts_with((string) ($event['message'] ?? ''), 'Reconnecting') ? 'Reconnecting to ChatGPT' : null,
+                    default => null,
+                });
+            } else {
+                $process->run($display);
+            }
 
             return $process;
         } finally {
             File::deleteDirectory($work);
         }
+    }
+
+    private static function command(string $home, string $work, array $arguments, array $env = []): Process
+    {
+        // Symfony Process inherits the parent environment. Start Codex with an allowlist.
+        return new Process([
+            '/usr/bin/env', '-i', 'PATH=/usr/local/bin:/usr/bin:/bin', 'HOME='.$work,
+            'CODEX_HOME='.$home, 'TMPDIR='.$work, 'LANG=C.UTF-8', ...$env,
+            config('services.codex.binary', 'codex'),
+            '-c', 'cli_auth_credentials_store="file"', '-c', 'forced_login_method="chatgpt"',
+            '-c', 'model_provider="openai"', ...$arguments,
+        ], $work);
     }
 }

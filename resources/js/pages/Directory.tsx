@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { useStudio } from "../context";
 import { ServiceAccess } from "../components/ServiceAccess";
+import { SignIn } from "../components/SignIn";
 import { YouTubeAccounts } from "./Manage";
 
 const networks = [
@@ -179,7 +180,9 @@ export function Directory({ ai }: { ai: boolean }) {
                             <span className="access-note">
                                 <ShieldCheck size={16} />
                                 {ai
-                                    ? "Keys and tokens are encrypted"
+                                    ? subscriptionTool(current.id)
+                                        ? "Keys are encrypted. Sign-ins stay on your server."
+                                        : "Keys are encrypted"
                                     : current.id === "youtube" &&
                                         delivery?.available
                                       ? delivery.simulated
@@ -247,10 +250,10 @@ function Entries({
     const [replacing, setReplacing] = useState<WriterRow>();
     const [errors, setErrors] = useState<Record<string, string>>({});
     const claude = platform === "claude-code";
-    const secret = ai || claude;
     const usage = rows[0]?.writer;
     const [busy, setBusy] = useState(false);
     const [removing, setRemoving] = useState("");
+    const [signing, setSigning] = useState<{ id: string; label: string }>();
     const subscription = platform === "codex" || platform === "claude-code";
     const noun = ai ? "API key" : "profile";
     const options = {
@@ -282,13 +285,27 @@ function Entries({
             },
             {
                 ...options,
-                onSuccess: () => {
+                onSuccess: (page) => {
                     setAdding(false);
+                    // The newest profile is first. Go straight on to its sign-in.
+                    const saved = (page.props.connectionsList as WriterRow[]).find(
+                        (row) => row.platform === platform,
+                    );
+                    if (subscription && !replacing && saved)
+                        return setSigning(saved);
                     notify(name + " " + noun + " saved");
                 },
             },
         );
     }
+    const signedIn = (row: WriterRow) =>
+        !!row.connected || (claude && !!row.writer?.saved);
+    const signOut = (row: WriterRow) =>
+        router.post(
+            `/studio-connections/${row.id}/logout`,
+            { brand_id: brand.id },
+            { ...options, onSuccess: () => notify(row.label + " is signed out") },
+        );
     return (
         <div className="directory-entries">
             <h3>
@@ -302,9 +319,7 @@ function Entries({
                 {ai
                     ? "Used to write videos on the Create page. You pay the provider for each use, so paid work must be on in Settings."
                     : subscription
-                      ? platform === "codex"
-                          ? "Name your profile, then sign in with ChatGPT in the studio terminal."
-                          : "Add your Claude token to write videos with your Claude plan."
+                      ? `Sign in with your own ${claude ? "Claude" : "ChatGPT"} plan to write videos. ${name} keeps the sign-in in a private folder on the studio server.`
                       : "Save a handle or page name for reference. SlopMachine can’t post through a manual profile."}
             </p>
             {rows.length > 0 && (
@@ -323,21 +338,18 @@ function Entries({
                                         ? "Key saved · " +
                                           (row.writer?.reason ??
                                               "Ready to write")
-                                        : claude && row.writer
-                                          ? row.writer.saved
-                                              ? "Token saved · " +
+                                        : !subscription
+                                          ? "Manual"
+                                          : row.connected
+                                            ? `Signed in with ${claude ? "Claude" : "ChatGPT"}` +
+                                              (row.writer?.reason
+                                                  ? " · " + row.writer.reason
+                                                  : "")
+                                            : row.writer?.saved
+                                              ? "Setup token · " +
                                                 (row.writer.reason ??
                                                     "Ready to write")
-                                              : "No token yet"
-                                        : row.planner
-                                          ? row.planner.label
-                                          : subscription
-                                          ? platform === "codex"
-                                              ? row.connected
-                                                  ? "Signed in with ChatGPT"
-                                                  : "Sign-in required"
-                                              : "External · Manual"
-                                          : "Manual"}
+                                              : "Not signed in"}
                                 </small>
                             </div>
                             {removing === row.id ? (
@@ -377,21 +389,34 @@ function Entries({
                                 </>
                             ) : (
                                 <>
-                                    {secret && (
+                                    {ai && (
                                         <button
                                             disabled={busy}
                                             aria-label={
-                                                (row.writer?.saved === false
-                                                    ? "Add token for "
-                                                    : "Replace " +
-                                                      (ai ? "key" : "token") +
-                                                      " for ") + row.label
+                                                "Replace key for " + row.label
                                             }
                                             onClick={() => open(row)}
                                         >
-                                            {row.writer?.saved === false
-                                                ? "Add token"
-                                                : "Replace"}
+                                            Replace
+                                        </button>
+                                    )}
+                                    {subscription && (
+                                        <button
+                                            disabled={busy}
+                                            aria-label={
+                                                (signedIn(row)
+                                                    ? "Sign out of "
+                                                    : "Sign in to ") + row.label
+                                            }
+                                            onClick={() =>
+                                                signedIn(row)
+                                                    ? signOut(row)
+                                                    : setSigning(row)
+                                            }
+                                        >
+                                            {signedIn(row)
+                                                ? "Sign out"
+                                                : "Sign in"}
                                         </button>
                                     )}
                                     <button
@@ -450,19 +475,15 @@ function Entries({
                             {errors.label}
                         </small>
                     )}
-                    {secret && (
+                    {(ai || replacing) && (
                         <label>
-                            {!claude
-                                ? "API key"
-                                : replacing
-                                  ? "Claude token"
-                                  : "Claude token (optional)"}
+                            {claude ? "Claude token" : "API key"}
                             <input
                                 name="secret"
                                 type="password"
                                 autoComplete="new-password"
                                 maxLength={4096}
-                                required={ai || !!replacing}
+                                required
                                 autoFocus={!!replacing}
                                 spellCheck={false}
                                 aria-invalid={errors.secret ? true : undefined}
@@ -477,7 +498,7 @@ function Entries({
                             />
                         </label>
                     )}
-                    {claude && (
+                    {claude && replacing && (
                         <small id={platform + "-help"}>
                             Run <code>claude setup-token</code> on your
                             computer, sign in, then paste the token here.
@@ -493,8 +514,11 @@ function Entries({
                     )}
                     <div className="row">
                         <button className="save-entry" disabled={busy}>
-                            {replacing ? "Save new " : "Save "}
-                            {replacing && claude ? "token" : replacing ? "key" : noun}
+                            {subscription && !replacing
+                                ? "Continue to sign-in"
+                                : replacing
+                                  ? "Save new " + (claude ? "token" : "key")
+                                  : "Save " + noun}
                         </button>
                         <button
                             type="button"
@@ -510,6 +534,26 @@ function Entries({
                     <Plus size={16} /> Add {rows.length ? "another " : ""}
                     {noun}
                 </button>
+            )}
+            {signing && (
+                <SignIn
+                    key={signing.id}
+                    id={signing.id}
+                    label={signing.label}
+                    codex={!claude}
+                    close={() => setSigning(undefined)}
+                    useToken={
+                        claude
+                            ? () => {
+                                  const row = rows.find(
+                                      (r) => r.id === signing.id,
+                                  );
+                                  setSigning(undefined);
+                                  open(row);
+                              }
+                            : undefined
+                    }
+                />
             )}
         </div>
     );
@@ -586,34 +630,6 @@ function ProviderAccess({
                                     state={active.planner}
                                     label={active.label}
                                 />
-                            )}
-                            {codex && !active.connected && (
-                                <>
-                                    <h3>Sign in to Codex</h3>
-                                    <p>
-                                        Run this command from the project folder
-                                        on the studio server as the studio user.
-                                        Follow the device sign-in instructions,
-                                        then check the login here.
-                                    </p>
-                                    <CopyText
-                                        text={
-                                            "php artisan studio:codex-login " +
-                                            active.id
-                                        }
-                                        label="Copy command"
-                                    />
-                                    <button
-                                        className="add-entry"
-                                        onClick={() =>
-                                            router.reload({
-                                                only: ["connectionsList"],
-                                            })
-                                        }
-                                    >
-                                        Check sign-in
-                                    </button>
-                                </>
                             )}
                             <BriefAssistant
                                 key={active.id}

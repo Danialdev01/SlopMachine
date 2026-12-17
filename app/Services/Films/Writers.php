@@ -55,20 +55,21 @@ final class Writers
         return match (true) {
             Outbound::paused() => 'Outbound work is paused on the server.',
             (bool) Spend::controls($brand->workspace_id)->work_paused => 'Work is paused in Settings.',
-            $row->platform === 'codex' => Cache::remember('codex-connected:'.$row->id, 30, fn () => CodexSubscription::connected($row->id) ? 'yes' : 'no') === 'yes'
+            $row->platform === 'codex' => CodexSubscription::ready($row->id)
                 ? null : 'Sign in to Codex in AI providers first.',
-            $row->secret === null => 'Add a Claude sign-in token in AI providers first.',
             ! ClaudeSubscription::installed() => 'Claude Code is not installed on the studio server (CLAUDE_BINARY).',
+            $row->secret === null && ! ClaudeSubscription::ready($row->id) => 'Sign in to Claude in AI providers first.',
             default => null,
         };
     }
 
     /**
-     * Ask the chosen model once and return its raw reply.
+     * Ask the chosen model once and return its raw reply. $tick hears what a subscription is doing, about
+     * twice a second, and stops it by throwing.
      *
      * @param  list<array{path: string, mime: string}>  $images
      */
-    public static function write(object $brand, string $option, string $model, #[\SensitiveParameter] string $prompt, array $images, string $operation): string
+    public static function write(object $brand, string $option, string $model, #[\SensitiveParameter] string $prompt, array $images, string $operation, ?callable $tick = null): string
     {
         if ($option === self::MANUAL) {
             throw new ServiceFailed('writer_manual', 'Copy the prompt into your chat app, then paste its reply here.');
@@ -86,8 +87,8 @@ final class Writers
             }
         }
         $reply = match ($row->platform) {
-            'codex' => self::exclusive('codex-profile:'.$row->id, fn () => CodexSubscription::write($row->id, $model, $prompt, array_column($images, 'path'))),
-            'claude-code' => self::exclusive('claude-profile:'.$row->id, fn () => ClaudeSubscription::write(Services::secret($row), $model, $prompt, $images)),
+            'codex' => self::exclusive('codex-profile:'.$row->id, fn () => CodexSubscription::write($row->id, $model, $prompt, array_column($images, 'path'), $tick)),
+            'claude-code' => self::exclusive('claude-profile:'.$row->id, fn () => ClaudeSubscription::write($row->id, $row->secret === null ? null : Services::secret($row), $model, $prompt, $images, $tick)),
             default => (self::API[$row->platform])::write($brand, $row, $model, $prompt, $images, $operation),
         };
         if (trim($reply) === '') {

@@ -40,6 +40,9 @@ Route::middleware(['auth', 'auth.session', EnsureActiveOwner::class])->group(fun
         Route::whereUuid('film')->group(function () {
             Route::post('/{film}/idea', 'storeIdea');
             Route::post('/{film}/draft', 'draft')->middleware('throttle:10,1');
+            Route::post('/{film}/ask', 'ask')->middleware('throttle:20,1');
+            Route::post('/{film}/undo', 'undo');
+            Route::post('/{film}/writer', 'writer');
             Route::get('/{film}/prompt', 'prompt');
             Route::post('/{film}/import', 'import');
             Route::put('/{film}/plan', 'plan');
@@ -63,6 +66,13 @@ Route::middleware(['auth', 'auth.session', EnsureActiveOwner::class])->group(fun
         Route::post('/v1/projects/{project}/scripts', 'saveScript')->whereUuid('project');
         Route::post('/studio-connections', 'storeConnection');
         Route::post('/studio-connections/{id}/brief', 'codexBrief')->whereUuid('id')->middleware('throttle:5,1');
+        Route::whereUuid(['id', 'attempt'])->prefix('/studio-connections/{id}')->group(function () {
+            Route::post('/login', 'startLogin')->middleware('throttle:10,1');
+            Route::get('/login/{attempt}', 'readLogin');
+            Route::post('/login/{attempt}', 'submitLogin')->middleware('throttle:10,1');
+            Route::delete('/login/{attempt}', 'cancelLogin');
+            Route::post('/logout', 'signOut');
+        });
         Route::post('/studio-connections/{id}/check', 'checkConnection')->whereUuid('id')->middleware('throttle:10,1');
         Route::delete('/studio-connections/{id}', 'destroyConnection')->whereUuid('id');
         Route::post('/switch', 'switchBrand');

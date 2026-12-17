@@ -1,6 +1,7 @@
 import { Link } from '@inertiajs/react'
 import { ArrowRight, Clock3, Eye, FileVideo } from 'lucide-react'
 import { FaInstagram, FaTiktok, FaYoutube } from 'react-icons/fa6'
+import { stepNames, type FilmCard } from './components/create/types'
 import { useStudio } from './context'
 import { demoSource, platforms, upcoming } from './data'
 import type { Item } from './types'
@@ -51,10 +52,49 @@ function status(v: Item) {
     return v.archived_at ? 'Archived' : 'Draft'
 }
 
-export function VideoCards({ items }: { items: Item[] }) {
-    const { open } = useStudio()
-    return items.length ? (
+function filmStatus(film: FilmCard) {
+    if (film.busy) return 'Working'
+    return film.step === 'publish' ? 'Ready' : stepNames[film.step]
+}
+
+/** Films open where the owner left off. Other cards open their details. */
+export function VideoCards({
+    items,
+    films = [],
+}: {
+    items: Item[]
+    films?: FilmCard[]
+}) {
+    const { open, pagePaths } = useStudio()
+    return items.length + films.length ? (
         <div className="cards">
+            {films.map((film) => (
+                <Link
+                    className="video"
+                    key={film.id}
+                    href={pagePaths.Create + '/' + film.id}
+                >
+                    <div
+                        className="cover"
+                        style={
+                            film.image
+                                ? {
+                                      backgroundImage: `url(${film.image})`,
+                                      backgroundPosition: 'center',
+                                      backgroundSize: 'cover',
+                                  }
+                                : {}
+                        }
+                    >
+                        {!film.image && <FileVideo />}
+                    </div>
+                    <strong>{film.title}</strong>
+                    <span className="meta">
+                        {film.step === 'publish' ? 'Video' : 'Draft'}
+                        <em /> {filmStatus(film)}
+                    </span>
+                </Link>
+            ))}
             {items.map((v) => (
                 <button
                     className="video"

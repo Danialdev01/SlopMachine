@@ -6,6 +6,7 @@ use App\Services\External\ElevenLabs;
 use App\Services\External\Services;
 use App\Services\Films\FilmContract;
 use App\Services\Films\FilmPrompt;
+use App\Services\Films\FilmRevision;
 use App\Services\Films\Films;
 use App\Services\Films\FilmWorker;
 use App\Services\Films\InvalidFilm;
@@ -35,24 +36,72 @@ final class FilmController extends StudioController
                 'keep' => 'sometimes|array|max:'.Films::LIMITS['images'], 'keep.*' => 'uuid',
                 'writer' => 'required|string|max:64', 'model' => 'nullable|string|max:100',
             ], ['links.*.url' => 'Use a full web address that starts with https://.']);
-            $writer = collect(Writers::options($brand))->firstWhere('id', $data['writer']);
-            if (! $writer || ! $writer['ready']) {
-                throw ValidationException::withMessages(['writer' => $writer['reason'] ?? 'Choose an AI from the list.']);
-            }
-            $models = array_column($writer['models'], 'id');
-            if ($models && ! in_array($data['model'] ?? null, $models, true)) {
-                throw ValidationException::withMessages(['model' => 'Choose a model from the list.']);
-            }
-            $id = Films::save($brand, $row, ['links' => array_values(array_unique($data['links'] ?? [])), 'model' => $models ? $data['model'] : null] + $data, $request->file('images', []), $data['keep'] ?? []);
+            $model = $this->model($brand, $data['writer'], $data['model'] ?? null);
+            $id = Films::save($brand, $row, ['links' => array_values(array_unique($data['links'] ?? [])), 'model' => $model] + $data, $request->file('images', []), $data['keep'] ?? []);
             Studio::audit($request, $film ? 'film.update' : 'film.create', $brand, $id);
 
             return redirect("/create/$id");
         });
     }
 
+    /** The checked model for a saved AI choice, or null for copy and paste. */
+    private function model(object $brand, string $id, ?string $model): ?string
+    {
+        $writer = collect(Writers::options($brand))->firstWhere('id', $id);
+        if (! $writer || ! $writer['ready']) {
+            throw ValidationException::withMessages(['writer' => $writer['reason'] ?? 'Choose an AI from the list.']);
+        }
+        $models = array_column($writer['models'], 'id');
+        if ($models && ! in_array($model, $models, true)) {
+            throw ValidationException::withMessages(['model' => 'Choose a model from the list.']);
+        }
+
+        return $models ? $model : null;
+    }
+
+    /** Ask the chosen AI for one change in one step. */
+    public function ask(Request $request, string $film): RedirectResponse
+    {
+        $data = $request->validate(['task' => ['required', Rule::in(array_keys(FilmRevision::TASKS))], 'wish' => 'nullable|string|max:2000',
+            'shots' => 'sometimes|array|max:40', 'shots.*' => 'integer|min:0|max:39', 'writer' => 'required|string|max:64', 'model' => 'nullable|string|max:100']);
+
+        return $this->act($request, $film, 'ask', function ($brand, $row) use ($data) {
+            if ($data['writer'] === Writers::MANUAL) {
+                throw ValidationException::withMessages(['writer' => 'Choose a connected AI.']);
+            }
+            if ($data['task'] !== 'idea' && $row->plan === null) {
+                throw ValidationException::withMessages(['film' => 'Write the draft first.']);
+            }
+            if (in_array($data['task'], ['script', 'look'], true) && blank($data['wish'] ?? null)) {
+                throw ValidationException::withMessages(['wish' => 'Say what should change.']);
+            }
+            $row = Films::writer($brand, $row, $data['writer'], $this->model($brand, $data['writer'], $data['model'] ?? null));
+            Films::start($brand, $row, 'ask', ['task' => $data['task'], 'wish' => trim($data['wish'] ?? ''), 'shots' => array_map('intval', $data['shots'] ?? [])]
+                + ($data['task'] === 'idea' ? ['before' => ['title' => $row->title, 'description' => $row->description]] : []));
+        });
+    }
+
+    public function undo(Request $request, string $film): RedirectResponse
+    {
+        return $this->act($request, $film, 'undo', fn ($brand, $row) => Films::undo($brand, $row));
+    }
+
+    /** Remember the AI without starting work, for copy and paste. */
+    public function writer(Request $request, string $film): RedirectResponse
+    {
+        $data = $request->validate(['writer' => 'required|string|max:64', 'model' => 'nullable|string|max:100']);
+
+        return $this->act($request, $film, 'writer', fn ($brand, $row) => Films::writer($brand, $row, $data['writer'], $this->model($brand, $data['writer'], $data['model'] ?? null)));
+    }
+
     public function draft(Request $request, string $film): RedirectResponse
     {
-        return $this->act($request, $film, 'draft', function ($brand, $row) {
+        $data = $request->validate(['writer' => 'sometimes|string|max:64', 'model' => 'nullable|string|max:100']);
+
+        return $this->act($request, $film, 'draft', function ($brand, $row) use ($data) {
+            if (isset($data['writer'])) {
+                $row = Films::writer($brand, $row, $data['writer'], $this->model($brand, $data['writer'], $data['model'] ?? null));
+            }
             if ($row->writer === 'manual') {
                 throw ValidationException::withMessages(['film' => 'Copy the prompt and paste the reply, or choose a connected AI.']);
             }
@@ -110,7 +159,7 @@ final class FilmController extends StudioController
 
     public function approve(Request $request, string $film): RedirectResponse
     {
-        $data = $request->validate(['version' => 'required|integer']);
+        $data = $request->validate(['version' => 'required|integer'] + self::voice());
 
         return $this->act($request, $film, 'approve', function ($brand, $row) use ($data) {
             $this->drawable($row);
@@ -118,25 +167,37 @@ final class FilmController extends StudioController
                 throw ValidationException::withMessages(['film' => 'The preview does not match the latest draft. Update the preview first.']);
             }
             Films::approve($brand, $row);
-            $this->generate($brand, Films::find($brand, $row->id));
+            $this->generate($brand, Films::find($brand, $row->id), $data);
         });
     }
 
     public function video(Request $request, string $film): RedirectResponse
     {
-        return $this->act($request, $film, 'video', function ($brand, $row) {
+        $data = $request->validate(self::voice());
+
+        return $this->act($request, $film, 'video', function ($brand, $row) use ($data) {
             $this->drawable($row);
             if ($row->approved === null || (int) $row->approved !== (int) $row->version) {
                 throw ValidationException::withMessages(['film' => 'Approve the preview first.']);
             }
-            $this->generate($brand, $row);
+            $this->generate($brand, $row, $data);
         });
     }
 
-    /** The voice is decided here, so the owner gets the one shown next to the button. */
-    private function generate(object $brand, object $row): void
+    private static function voice(): array
     {
-        Films::start($brand, $row, 'video', Services::blocked($brand, 'elevenlabs') ? [] : ['narrator' => ElevenLabs::narrator($brand)]);
+        return ['voice' => 'sometimes|in:studio,elevenlabs', 'voice_model' => ['nullable', 'string', Rule::in(array_keys(ElevenLabs::MODELS))]];
+    }
+
+    /** The voice is decided here, so the owner gets the one shown next to the button. */
+    private function generate(object $brand, object $row, array $data): void
+    {
+        $reason = Services::blocked($brand, 'elevenlabs');
+        $voice = $data['voice'] ?? ($reason ? 'studio' : 'elevenlabs');
+        if ($voice === 'elevenlabs' && $reason) {
+            throw ValidationException::withMessages(['voice' => $reason]);
+        }
+        Films::start($brand, $row, 'video', $voice === 'studio' ? [] : ['narrator' => array_filter(['model_id' => $data['voice_model'] ?? null]) + ElevenLabs::narrator($brand)]);
     }
 
     private function drawable(object $row): void

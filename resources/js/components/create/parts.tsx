@@ -1,7 +1,5 @@
-import { Link } from '@inertiajs/react'
 import { Check, CircleAlert, Copy } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { useStudio } from '../../context'
 import {
     active,
     clock,
@@ -9,7 +7,6 @@ import {
     moment,
     stepNames,
     steps,
-    type CreateData,
     type Job,
     type Step,
 } from './types'
@@ -125,6 +122,7 @@ export function Progress({
     busy: boolean
 }) {
     const elapsed = useElapsed(job)
+    const queued = job.state === 'queued'
     const p = job.progress
     const share = p && p.total > 0 ? Math.min(1, p.done / p.total) : null
     const left =
@@ -134,8 +132,14 @@ export function Progress({
     return (
         <section className="create-progress" aria-label={title}>
             <div>
-                <h2>{job.state === 'queued' ? 'Waiting to start' : title}</h2>
-                <p>{note}</p>
+                <h2>{!queued ? title : job.behind ? 'Waiting its turn' : 'Starting'}</h2>
+                <p>
+                    {!queued
+                        ? note
+                        : job.behind
+                          ? 'Another video is using the same account or renderer. This starts by itself when that is done.'
+                          : 'This takes a few seconds.'}
+                </p>
             </div>
             <progress
                 aria-label={title}
@@ -143,12 +147,12 @@ export function Progress({
             />
             <div className="create-progress-facts">
                 <span>
-                    {p
+                    {!queued && p
                         ? human(p.step) +
                           (p.total > 0
                               ? ` · ${p.done.toLocaleString('en')} of ${p.total.toLocaleString('en')}`
                               : '')
-                        : 'In the queue'}
+                        : ''}
                 </span>
                 <span>
                     {job.started_at && clock(elapsed) + ' so far'}
@@ -200,20 +204,5 @@ export function Select({
                 ))}
             </select>
         </label>
-    )
-}
-
-export function Voice({ voice }: { voice: CreateData['voice'] }) {
-    const { pagePaths } = useStudio()
-    return (
-        <p className="create-voice">
-            Voice: <strong>{voice.name}</strong>
-            {voice.reason && (
-                <>
-                    . {voice.reason}{' '}
-                    <Link href={pagePaths['AI providers']}>Voice settings</Link>
-                </>
-            )}
-        </p>
     )
 }

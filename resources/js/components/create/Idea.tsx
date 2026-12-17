@@ -1,9 +1,9 @@
-import { Link, useForm } from '@inertiajs/react'
-import { ArrowRight, ImagePlus, Plus, Trash2, X } from 'lucide-react'
+import { Link, router, useForm } from '@inertiajs/react'
+import { ArrowRight, ImagePlus, Plus, Sparkles, Trash2, Undo2, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useStudio } from '../../context'
-import { Problem } from './parts'
-import { active, type CreateData, type Film, type Writer } from './types'
+import { Problem, Progress } from './parts'
+import { active, type Act, type Ai, type CreateData, type Film, type Writer } from './types'
 
 const lengths: [number, string][] = [
     [30, '30 s'],
@@ -25,11 +25,18 @@ const setting = (reason: string | null) => /Settings/.test(reason ?? '')
 export function Idea({
     data,
     film,
+    act,
+    busy,
+    ai,
     next,
     guard,
 }: {
     data: CreateData
     film: Film | null
+    act: Act
+    busy: boolean
+    /** The choice shared with the other steps. */
+    ai: Ai
     /** Called once the idea is saved. */
     next: (film: Film, manual: boolean) => void
     /** Told whether there is unsaved typing. */
@@ -59,8 +66,8 @@ export function Idea({
         links: film?.links.length ? film.links : [''],
         images: [],
         keep: film?.images.map((i) => i.id) ?? [],
-        writer: film?.writer ?? first?.id ?? '',
-        model: film?.model ?? first?.models[0]?.id ?? '',
+        writer: ai.writer || (first?.id ?? ''),
+        model: ai.writer ? ai.model : (first?.models[0]?.id ?? ''),
     })
     const { data: idea, setData, errors } = form
     useEffect(() => {
@@ -103,8 +110,10 @@ export function Idea({
         setData('images', [...idea.images, ...good.slice(0, room)])
         if (picker.current) picker.current.value = ''
     }
-    const pick = (w: Writer) =>
-        setData((d) => ({ ...d, writer: w.id, model: w.models[0]?.id ?? '' }))
+    const pick = (w: Writer, model = w.models[0]?.id ?? '') => {
+        setData((d) => ({ ...d, writer: w.id, model }))
+        ai.set(w.id, model)
+    }
     const problem = (key: string) =>
         Object.entries(errors).find(
             ([k]) => k === key || k.startsWith(key + '.'),
@@ -113,27 +122,56 @@ export function Idea({
         (errors as Record<string, string>).film ??
         (errors as Record<string, string>).brand_id
 
+    const improving = film?.job?.task === 'idea' ? film.job : null
+    const before = improving?.state === 'succeeded' ? improving.before : null
+    /** Saves the idea first, so the AI and the owner always see the same one. */
+    const submit = (after: (saved: Film) => void) => {
+        form.transform((d) => ({
+            ...d,
+            description: d.description.trim() || d.title,
+            brand_id: brand.id,
+            links: d.links.map((l) => l.trim()).filter(Boolean),
+        }))
+        form.post('/v1/films' + (film ? `/${film.id}/idea` : ''), {
+            forceFormData: true,
+            preserveScroll: false,
+            onSuccess: (page) => {
+                const saved = (page.props.create as CreateData).film
+                if (saved) after(saved)
+            },
+        })
+    }
+    const improve = () =>
+        submit((saved) =>
+            router.post(`/v1/films/${saved.id}/ask`, {
+                brand_id: brand.id,
+                task: 'idea',
+                writer: idea.writer,
+                model: idea.model,
+            }),
+        )
+
     return (
         <form
             className="create-idea"
             onSubmit={(e) => {
                 e.preventDefault()
-                form.transform((d) => ({
-                    ...d,
-                    brand_id: brand.id,
-                    links: d.links.map((l) => l.trim()).filter(Boolean),
-                }))
-                form.post('/v1/films' + (film ? `/${film.id}/idea` : ''), {
-                    forceFormData: true,
-                    preserveScroll: false,
-                    onSuccess: (page) => {
-                        const saved = (page.props.create as CreateData).film
-                        if (saved) next(saved, writer?.kind === 'manual')
-                    },
-                })
+                submit((saved) => next(saved, writer?.kind === 'manual'))
             }}
         >
             <div className="create-main">
+                {improving && working && (
+                    <Progress
+                        job={improving}
+                        title="Improving your idea"
+                        note="The AI is looking for a stronger angle. You can leave this page."
+                        cancel={() => act('cancel')}
+                        busy={busy}
+                    />
+                )}
+                {improving?.state === 'failed' && (
+                    <Problem>{improving.error ?? 'The AI failed.'}</Problem>
+                )}
                 <label className="create-title">
                     What is the video about?
                     <input
@@ -163,6 +201,38 @@ export function Idea({
                 {problem('description') && (
                     <p role="alert">{problem('description')}</p>
                 )}
+                <div className="create-improve">
+                    <button
+                        type="button"
+                        className="create-button"
+                        disabled={
+                            form.processing ||
+                            working ||
+                            !idea.title.trim() ||
+                            !writer?.ready ||
+                            writer.kind === 'manual'
+                        }
+                        onClick={improve}
+                    >
+                        <Sparkles size={15} aria-hidden="true" />
+                        Improve with AI
+                    </button>
+                    {before && idea.description !== before.description && (
+                        <button
+                            type="button"
+                            className="create-button"
+                            onClick={() => setData((d) => ({ ...d, ...before }))}
+                        >
+                            <Undo2 size={15} aria-hidden="true" />
+                            Put mine back
+                        </button>
+                    )}
+                    <small>
+                        {!writer || writer.kind === 'manual'
+                            ? 'Choose a connected AI under Who writes it to use this.'
+                            : `${writer.name} rewrites the title and description.`}
+                    </small>
+                </div>
                 <div className="create-pair">
                     <fieldset className="create-chips">
                         <legend>Language</legend>
@@ -323,6 +393,7 @@ export function Idea({
             <div className="create-side">
                 <section className="create-writers" aria-labelledby="writer">
                     <h2 id="writer">Who writes it</h2>
+                    <small>Used in every step. You can change it at any time.</small>
                     {kinds.map(([kind, name]) => {
                         const list = writers.filter((w) => w.kind === kind)
                         return (
@@ -380,10 +451,7 @@ export function Idea({
                                                     }
                                                     value={idea.model}
                                                     onChange={(e) =>
-                                                        setData(
-                                                            'model',
-                                                            e.target.value,
-                                                        )
+                                                        pick(w, e.target.value)
                                                     }
                                                 >
                                                     {w.models.map((m) => (

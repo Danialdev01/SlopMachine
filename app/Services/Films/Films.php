@@ -2,8 +2,8 @@
 
 namespace App\Services\Films;
 
-use App\Jobs\Films\RunFilmJob;
 use App\Services\Creative\Craft;
+use App\Services\External\ElevenLabs;
 use App\Services\External\Services;
 use App\Services\Spend;
 use Illuminate\Http\UploadedFile;
@@ -37,11 +37,9 @@ final class Films
     public static function page(object $brand, ?string $id): array
     {
         $film = $id === null ? null : self::find($brand, $id);
-        $rows = self::table($brand)->latest('updated_at')->orderBy('id')->limit(8)->get();
-        $busy = DB::table('film_jobs')->whereIn('film_id', $rows->pluck('id'))->whereIn('state', ['queued', 'running'])->pluck('film_id')->flip();
 
         return ['film' => $film ? self::read($brand, $film) : null,
-            'films' => $rows->map(fn ($f) => ['id' => $f->id, 'title' => $f->title, 'step' => self::step($f), 'updated_at' => $f->updated_at, 'busy' => $busy->has($f->id)])->values(),
+            'films' => self::cards($brand, limit: 8),
             'writers' => Writers::options($brand),
             'templates' => [['id' => SkillKit::ID, 'name' => '3D Animated Template', 'about' => 'Simple characters in lit 3D worlds, filmed by a moving camera.', 'ready' => SkillKit::reason() === null, 'reason' => SkillKit::reason()]],
             'voice' => self::voice($brand), 'vocabulary' => FilmContract::vocabulary(),
@@ -49,17 +47,34 @@ final class Films
             'limits' => self::LIMITS];
     }
 
+    /** Saved videos as cards, latest work first. A film is a draft until its video is made. */
+    public static function cards(object $brand, string $term = '', bool $drafts = false, ?int $limit = null): array
+    {
+        $rows = self::table($brand)->when($term !== '', fn ($q) => $q->whereLike('title', "%$term%"))->when($drafts, fn ($q) => $q->whereNull('video'))
+            ->latest('updated_at')->orderBy('id')->when($limit, fn ($q) => $q->limit($limit))->get(['id', 'title', 'plan', 'template', 'version', 'approved', 'previews', 'video', 'updated_at']);
+        $busy = DB::table('film_jobs')->whereIn('film_id', $rows->pluck('id'))->whereIn('state', ['queued', 'running'])->pluck('film_id')->flip();
+
+        return $rows->map(function ($f) use ($busy) {
+            $image = json_decode((string) $f->video, true)['cover'] ?? json_decode($f->previews, true)[0]['file'] ?? null;
+
+            return ['id' => $f->id, 'title' => $f->title, 'step' => self::step($f), 'updated_at' => $f->updated_at, 'busy' => $busy->has($f->id),
+                'image' => $image ? "/v1/films/$f->id/files/$image" : null];
+        })->all();
+    }
+
     /** The voice a video made now would use, and why it is not ElevenLabs. */
     public static function voice(object $brand): array
     {
         $reason = Services::blocked($brand, 'elevenlabs');
 
-        return ['name' => $reason ? 'Studio voice (basic)' : 'ElevenLabs', 'reason' => $reason];
+        return ['name' => $reason ? 'Studio voice (basic)' : 'ElevenLabs', 'reason' => $reason, 'model' => $reason ? null : ElevenLabs::narrator($brand)['model_id'],
+            'models' => array_map(fn ($id, $name) => compact('id', 'name'), array_keys(ElevenLabs::MODELS), ElevenLabs::MODELS)];
     }
 
     public static function read(object $brand, object $film): array
     {
         $job = self::job($film->id);
+        $input = json_decode((string) $job?->input, true);
         $plan = json_decode((string) $film->plan, true);
         $previews = json_decode($film->previews, true) ?: [];
         $url = fn (string $file) => "/v1/films/$film->id/files/$file";
@@ -76,8 +91,9 @@ final class Films
             'images' => array_map(fn ($i) => ['id' => $i['id'], 'name' => $i['name'], 'url' => $url($i['file'])], json_decode($film->images, true)),
             'step' => self::step($film), 'template' => $film->template, 'plan' => $plan, 'version' => (int) $film->version, 'approved' => $film->approved === null ? null : (int) $film->approved,
             'previews' => $shown, 'preview_stale' => $plan !== null && self::stale($film) !== [], 'stale_shots' => self::stale($film),
-            'job' => $job ? ['id' => $job->id, 'kind' => $job->kind, 'state' => $job->state, 'progress' => json_decode((string) $job->progress, true), 'error' => $job->error,
+            'job' => $job ? ['id' => $job->id, 'kind' => $job->kind, 'task' => $input['task'] ?? null, 'before' => ($input['task'] ?? null) === 'idea' ? $input['before'] : null, 'state' => $job->state, 'progress' => json_decode((string) $job->progress, true), 'error' => $job->error, 'behind' => $job->state === 'queued' && FilmWorker::behind($film, $job),
                 'started_at' => $job->started_at ? Carbon::parse($job->started_at)->toIso8601ZuluString() : null] : null,
+            'undo' => self::undoable($film, $job) !== null,
             'video' => $video ? ['url' => $url($video['file']), 'download' => $url($video['file']).'?download=1', 'cover' => $url($video['cover']), 'duration_ms' => $video['duration_ms'],
                 'lufs' => $video['lufs'], 'voice' => $video['voice'], 'stale' => $video['version'] !== (int) $film->version] : null];
     }
@@ -94,12 +110,16 @@ final class Films
         };
     }
 
-    /** The latest job. One that outlived its lease was lost with its worker. */
+    /** The latest job, started if it is waiting. One that outlived its lease was lost with its worker. */
     public static function job(string $film): ?object
     {
         $job = DB::table('film_jobs')->where('film_id', $film)->latest()->orderByDesc('id')->first();
         if ($job?->state === 'running' && $job->lease_until < now()->toDateTimeString()) {
             DB::table('film_jobs')->where('id', $job->id)->where('state', 'running')->update(['state' => 'failed', 'error' => 'The work stopped unexpectedly. Try again.', 'updated_at' => now()]);
+            $job = DB::table('film_jobs')->find($job->id);
+        }
+        if ($job?->state === 'queued') {
+            FilmWorker::wake(DB::table('films')->find($film), $job);
             $job = DB::table('film_jobs')->find($job->id);
         }
 
@@ -189,6 +209,32 @@ final class Films
         }
     }
 
+    /** Remember which AI the owner picked. Every step uses it. */
+    public static function writer(object $brand, object $film, string $writer, ?string $model): object
+    {
+        self::idle($film);
+        self::table($brand)->where('id', $film->id)->update(['writer' => $writer, 'model' => $model, 'updated_at' => now()]);
+
+        return self::find($brand, $film->id);
+    }
+
+    /** The plan from before the AI's latest change, while nothing has changed since. */
+    private static function undoable(object $film, ?object $job): ?array
+    {
+        $before = $job?->state === 'succeeded' && in_array($job->kind, ['ask', 'draft'], true) && (int) $film->version === (int) $job->version + 1
+            ? json_decode($job->input, true)['before'] ?? null : null;
+
+        return isset($before['shots']) ? $before : null;
+    }
+
+    public static function undo(object $brand, object $film): void
+    {
+        $before = self::undoable($film, self::job($film->id));
+        if (! $before || ! self::table($brand)->where('id', $film->id)->where('version', $film->version)->update(FilmRevision::replaced($film, $before) + ['updated_at' => now()])) {
+            throw ValidationException::withMessages(['film' => 'This change can no longer be undone.']);
+        }
+    }
+
     public static function choose(object $brand, object $film, string $template): void
     {
         self::table($brand)->where('id', $film->id)->whereNotNull('plan')->update(['template' => $template, 'updated_at' => now()])
@@ -211,7 +257,10 @@ final class Films
     /** Queue one step. A film does one thing at a time. */
     public static function start(object $brand, object $film, string $kind, array $input = []): void
     {
-        $id = DB::transaction(function () use ($brand, $film, $kind, $input) {
+        if (in_array($kind, ['ask', 'draft'], true) && $film->plan !== null) {
+            $input['before'] ??= json_decode($film->plan, true);
+        }
+        DB::transaction(function () use ($brand, $film, $kind, $input) {
             self::table($brand)->where('id', $film->id)->lockForUpdate()->first();
             self::idle($film);
             if (Spend::controls($brand->workspace_id)->work_paused) {
@@ -219,12 +268,10 @@ final class Films
             }
             $id = (string) Str::uuid7(); // in time order, so job() finds the newest within one second
             DB::table('film_jobs')->insert(['id' => $id, 'film_id' => $film->id, 'kind' => $kind, 'version' => $film->version, 'input' => json_encode((object) $input, JSON_THROW_ON_ERROR),
-                'progress' => json_encode(['done' => 0, 'total' => 0, 'step' => self::STAGES[$kind]], JSON_THROW_ON_ERROR), 'created_at' => now(), 'updated_at' => now()]);
+                'progress' => json_encode(['done' => 0, 'total' => 0, 'step' => FilmRevision::TASKS[$input['task'] ?? ''] ?? self::STAGES[$kind]], JSON_THROW_ON_ERROR), 'created_at' => now(), 'updated_at' => now()]);
             self::table($brand)->where('id', $film->id)->update(['updated_at' => now()]);
-
-            return $id;
         }, 3);
-        RunFilmJob::dispatch($id);
+        self::job($film->id);
     }
 
     public static function cancel(object $film): void

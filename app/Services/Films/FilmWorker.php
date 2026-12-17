@@ -4,17 +4,92 @@ namespace App\Services\Films;
 
 use App\Services\External\ElevenLabs;
 use App\Services\RenderJobs;
+use App\Support\Detached;
 use App\Support\ServiceFailed;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Symfony\Component\Process\Process;
 
-/** Runs film_jobs. A cancelled job never changes its film. */
+/**
+ * Runs film_jobs. A cancelled job never changes its film.
+ *
+ * No queue worker is needed: asking for work starts a detached process for its lane, which runs what is
+ * waiting there and ends. Each AI account, the previews and the videos have their own lane, so a long
+ * video never holds up a draft and one account never does two things at once.
+ */
 final class FilmWorker
 {
-    private const SECONDS = ['draft' => 1800, 'preview' => 1500, 'video' => 11200];
+    private const SECONDS = ['draft' => 1800, 'ask' => 1800, 'preview' => 1500, 'video' => 11200];
+
+    /** A job still waiting after this, with nobody working in its lane, was never started. */
+    private const START = 120;
+
+    private static function lane(object $film, string $kind): string
+    {
+        return in_array($kind, ['draft', 'ask'], true) ? 'write-'.$film->writer : $kind;
+    }
+
+    private static function waiting(string $lane)
+    {
+        $write = str_starts_with($lane, 'write-');
+
+        return DB::table('film_jobs as j')->join('films as f', 'f.id', '=', 'j.film_id')->whereIn('j.kind', $write ? ['draft', 'ask'] : [$lane])
+            ->when($write, fn ($q) => $q->where('f.writer', substr($lane, 6)));
+    }
+
+    /** The lane's lock, or null while a process works there. The system frees it if that process dies. */
+    private static function hold(string $lane): mixed
+    {
+        $folder = storage_path('app/private/film-lanes');
+        File::ensureDirectoryExists($folder, 0700);
+        $file = fopen("$folder/$lane.lock", 'ce');
+
+        return flock($file, LOCK_EX | LOCK_NB) ? $file : null;
+    }
+
+    /** Make sure a waiting job is being worked towards. Called when it is made and whenever it is read. */
+    public static function wake(object $film, object $job): void
+    {
+        $lane = self::lane($film, $job->kind);
+        if (! $lock = self::hold($lane)) {
+            return;
+        }
+        fclose($lock);
+        $late = Carbon::parse($job->created_at)->lt(now()->subSeconds(self::START));
+        try {
+            $late ?: Detached::artisan('studio:film-worker', $lane);
+        } catch (\Throwable $e) {
+            Log::warning('Film worker did not start', ['lane' => $lane, 'cause' => class_basename($e)]);
+            $late = true;
+        }
+        if ($late) {
+            DB::table('film_jobs')->where('id', $job->id)->where('state', 'queued')->update(['state' => 'failed', 'error' => 'This did not start. Try again.', 'updated_at' => now()]);
+        }
+    }
+
+    /** Whether other work in the same lane has to finish first. */
+    public static function behind(object $film, object $job): bool
+    {
+        return self::waiting(self::lane($film, $job->kind))->where('j.state', 'running')->where('j.id', '!=', $job->id)->exists();
+    }
+
+    public static function drain(string $lane): void
+    {
+        if (! preg_match('/^(?:write-[a-z0-9-]{1,64}|preview|video)$/D', $lane)) {
+            return;
+        }
+        $next = fn () => self::waiting($lane)->where('j.state', 'queued')->orderBy('j.id')->value('j.id');
+        // Look again after letting go: work can arrive between the last look and the release.
+        while ($next() && $lock = self::hold($lane)) {
+            while ($id = $next()) {
+                self::run($id);
+            }
+            fclose($lock);
+        }
+    }
 
     public static function run(string $id): void
     {
@@ -30,6 +105,7 @@ final class FilmWorker
         try {
             $change = match ($kind) {
                 'draft' => self::draft($brand, $film, $id, $active),
+                'ask' => self::ask($brand, $film, $job, $active),
                 'preview' => self::preview($film, $job, $active),
                 'video' => self::video($brand, $film, $job, $active),
             };
@@ -51,24 +127,52 @@ final class FilmWorker
 
     private static function draft(object $brand, object $film, string $id, callable $active): array
     {
-        $images = array_map(fn ($i) => ['path' => Films::folder($film->id).'/'.$i['file'], 'mime' => 'image/jpeg'], json_decode($film->images, true));
-        $prompt = FilmPrompt::draft($film, count($images));
-        $reply = Writers::write($brand, (string) $film->writer, (string) $film->model, $prompt, $images, "film:$id:1");
+        $images = self::pictures($film);
+
+        return self::planned($film, self::written($brand, $film, $id, $active, FilmPrompt::draft($film, count($images)), $images, FilmContract::parse(...)));
+    }
+
+    /** One change the owner asked for, limited to the fields of its task. */
+    private static function ask(object $brand, object $film, object $job, callable $active): array
+    {
+        ['task' => $task, 'wish' => $wish, 'shots' => $only] = json_decode($job->input, true);
+        $images = in_array($task, ['idea', 'script', 'look'], true) ? self::pictures($film) : [];
+        $result = self::written($brand, $film, $job->id, $active, FilmPrompt::ask($film, $task, $wish, $only, count($images)), $images,
+            fn (string $reply) => $task === 'idea' ? FilmRevision::idea($reply) : FilmRevision::apply(json_decode($film->plan, true), $task, $reply, $only));
+
+        return $task === 'idea' ? $result : FilmRevision::replaced($film, $result);
+    }
+
+    private static function pictures(object $film): array
+    {
+        return array_map(fn ($i) => ['path' => Films::folder($film->id).'/'.$i['file'], 'mime' => 'image/jpeg'], json_decode($film->images, true));
+    }
+
+    /** Ask the chosen AI, and once more when $read finds problems in the reply. */
+    private static function written(object $brand, object $film, string $id, callable $active, string $prompt, array $images, callable $read): array
+    {
+        $tick = function (?string $step) use ($id, $active) {
+            if (! $active()) {
+                throw new ServiceFailed('cancelled', 'Cancelled.');
+            }
+            if ($step !== null) {
+                self::progress($id, 0, 0, $step);
+            }
+        };
+        $reply = Writers::write($brand, (string) $film->writer, (string) $film->model, $prompt, $images, "film:$id:1", $tick);
         try {
-            $plan = FilmContract::parse($reply);
+            return $read($reply);
         } catch (InvalidFilm $e) {
             if (! $active()) {
                 throw new ServiceFailed('cancelled', 'Cancelled.');
             }
-            self::progress($id, 0, 0, 'Fixing the plan');
+            self::progress($id, 0, 0, 'Fixing the reply');
             try {
-                $plan = FilmContract::parse(Writers::write($brand, (string) $film->writer, (string) $film->model, FilmPrompt::repair($prompt, $reply, $e->problems), [], "film:$id:2"));
+                return $read(Writers::write($brand, (string) $film->writer, (string) $film->model, FilmPrompt::repair($prompt, $reply, $e->problems), [], "film:$id:2", $tick));
             } catch (InvalidFilm $again) {
-                throw new ServiceFailed('film_plan', 'The AI did not return a usable plan. '.implode(' ', array_slice($again->problems, 0, 3)).' Try again or choose another model.');
+                throw new ServiceFailed('film_plan', 'The AI did not return a usable reply. '.implode(' ', array_slice($again->problems, 0, 3)).' Try again or choose another model.');
             }
         }
-
-        return self::planned($film, $plan);
     }
 
     /** A new plan replaces the old one and its approval. Frames that still match are kept. */

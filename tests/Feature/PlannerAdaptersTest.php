@@ -145,7 +145,7 @@ class PlannerAdaptersTest extends TestCase
         $this->assertSame(['unsupported_capability', 'vision', false], [$vision->code, $vision->detail, $vision->capabilities['vision']]);
         file_put_contents($this->home($p->id).'/auth.json', 'Not logged in');
         $this->assertSame('login_missing', $status()->code);
-        $this->assertStringContainsString('studio:codex-login '.$p->id, $status()->remedy);
+        $this->assertStringContainsString('Sign in to this profile in AI providers', $status()->remedy);
         file_put_contents($this->home($p->id).'/auth.json', 'Logged in using ChatGPT');
         $unknown = $status();
         $this->assertSame(['quota_unknown', null, true, false], [$unknown->code, $unknown->resetAt, $unknown->runnable(), $unknown->capabilities['vision']]);
@@ -226,11 +226,11 @@ class PlannerAdaptersTest extends TestCase
         file_put_contents($this->home($p->id).'/auth.json', 'Not logged in');
         $status = $this->work($id);
         $this->assertSame(['needs_input', 'planner_paused', null], [$status['state'], $status['error_code'], $status['resets_at']]);
-        $this->assertStringContainsString('studio:codex-login '.$p->id, $status['error']);
+        $this->assertStringContainsString('Sign in to this profile in AI providers', $status['error']);
         $this->assertSame([], $this->calls($p->id));
         // A new submission with no sign-in is refused up front with the remedy; nothing is stored.
         $this->submit($fixture, ['kind' => 'codex', 'profile_id' => $p->id])->assertUnprocessable()
-            ->assertJsonPath('code', 'credentials_unavailable')->assertJsonFragment(['planner' => ['Sign-in required. Sign in again with php artisan studio:codex-login '.$p->id.' on the studio server. Work for this profile pauses until then.']]);
+            ->assertJsonPath('code', 'credentials_unavailable')->assertJsonFragment(['planner' => ['Sign-in required. Sign in to this profile in AI providers. Its work pauses until then.']]);
         $this->assertSame(1, DB::table('clone_requests')->count());
         // Transfer permission is required for an external planner.
         file_put_contents($this->home($p->id).'/auth.json', 'Logged in using ChatGPT');

@@ -62,12 +62,27 @@ export type FilmPlan = {
 }
 export const steps = ['idea', 'draft', 'preview', 'generate', 'publish'] as const
 export type Step = (typeof steps)[number]
+/** One kind of change the AI can make. Each step has its own. */
+export type Task = 'idea' | 'script' | 'look' | 'voice' | 'post'
+export const taskStep: Record<Task, Step> = {
+    idea: 'idea',
+    script: 'draft',
+    look: 'preview',
+    voice: 'generate',
+    post: 'publish',
+}
 export type Job = {
     id: string
-    kind: 'draft' | 'preview' | 'video'
+    kind: 'draft' | 'preview' | 'video' | 'ask'
+    /** What the AI was asked for. Only on `ask` jobs. */
+    task: Task | null
+    /** The owner's own idea, before the AI improved it. */
+    before: { title: string; description: string } | null
     state: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
     progress: { done: number; total: number; step: string } | null
     error: string | null
+    /** Waiting for other work that uses the same account or the renderer. */
+    behind: boolean
     started_at: string | null
 }
 export type Film = {
@@ -90,6 +105,8 @@ export type Film = {
     preview_stale: boolean
     stale_shots: number[]
     job: Job | null
+    /** The AI's latest change can still be taken back. */
+    undo: boolean
     video: {
         url: string
         download: string
@@ -109,15 +126,18 @@ export type Writer = {
     reason: string | null
     vision: boolean
 }
+/** A saved video in a list. Opening it resumes at its furthest step. */
+export type FilmCard = {
+    id: string
+    title: string
+    step: Step
+    updated_at: string
+    busy: boolean
+    image: string | null
+}
 export type CreateData = {
     film: Film | null
-    films: {
-        id: string
-        title: string
-        step: Step
-        updated_at: string
-        busy: boolean
-    }[]
+    films: FilmCard[]
     writers: Writer[]
     templates: {
         id: string
@@ -126,7 +146,13 @@ export type CreateData = {
         ready: boolean
         reason: string | null
     }[]
-    voice: { name: string; reason: string | null }
+    voice: {
+        name: string
+        /** Why ElevenLabs cannot be used now. */
+        reason: string | null
+        model: string | null
+        models: { id: string; name: string }[]
+    }
     vocabulary: Record<string, string[]>
     stories: { id: string; label: string; about: string }[]
     limits: { images: number; image_mb: number; links: number }
@@ -173,6 +199,21 @@ export type StepProps = {
     /** A request is on its way. */
     busy: boolean
     go: (step: Step) => void
+    ai: Ai
+    /** Save open edits, then ask the chosen AI for one change. */
+    ask: (task: Task, wish: string, shots?: number[]) => void
+    narration: Narration
+}
+/** The AI and model picked for this video. One choice, shown in every step. */
+export type Ai = {
+    writer: string
+    model: string
+    set: (writer: string, model: string) => void
+}
+export type Narration = {
+    voice: 'studio' | 'elevenlabs'
+    model: string
+    set: (voice: 'studio' | 'elevenlabs', model: string) => void
 }
 
 const tidy = (text: string) => text.trim().replace(/\s+/g, ' ')

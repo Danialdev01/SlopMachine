@@ -29,6 +29,11 @@ final class FilmContract
     /** Read the JSON object inside an AI reply, with or without a code fence or a sentence around it. */
     public static function parse(string $reply): array
     {
+        return self::check(self::json($reply));
+    }
+
+    public static function json(string $reply): array
+    {
         $start = strpos($reply, '{');
         $end = strrpos($reply, '}');
         $data = strlen($reply) <= self::MAX_BYTES && $start !== false && $end > $start
@@ -37,7 +42,7 @@ final class FilmContract
             throw new InvalidFilm(['The reply is not one complete JSON object.']);
         }
 
-        return self::check($data);
+        return $data;
     }
 
     public static function check(array $data): array

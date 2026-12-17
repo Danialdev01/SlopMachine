@@ -45,7 +45,7 @@ export function NoLiveData({ children }: { children: string }) {
 }
 
 export function Overview(props: Reporting) {
-    const { demo, drafts, figures, go } = useStudio()
+    const { demo, drafts, films, figures, go } = useStudio()
     return (
         <>
             <section className="shortcuts" aria-label="Production shortcuts">
@@ -75,7 +75,7 @@ export function Overview(props: Reporting) {
             ) : (
                 <Figures figures={figures} />
             )}
-            {!demo && drafts.length === 0 ? (
+            {!demo && drafts.length + films.length === 0 ? (
                 <section>
                     <div className="spread recent">
                         <h2>Start with a template</h2>
@@ -91,7 +91,11 @@ export function Overview(props: Reporting) {
                         </button>
                     </div>
                     <VideoCards
-                        items={[...drafts, ...(demo ? recent : [])].slice(0, 4)}
+                        films={films}
+                        items={[...drafts, ...(demo ? recent : [])].slice(
+                            0,
+                            4 - films.length,
+                        )}
                     />
                 </section>
             )}

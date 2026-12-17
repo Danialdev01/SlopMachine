@@ -490,6 +490,8 @@ output,
 }
 .video {
     min-width: 0;
+    color: inherit;
+    text-decoration: none;
 }
 .video strong {
     font-size: 15px;

@@ -24,7 +24,7 @@ Choose **New video** to make a video in five steps at `/create`:
 4. **Generate.** Approve the preview to render the full video on this server.
 5. **Publish.** Download the video and copy its title, caption and hashtags to post it yourself. Direct publishing is not built yet.
 
-Drafting, previews and videos need `php artisan queue:work --timeout=1900` running. The plan format is in [contracts/film](contracts/film/README.md) and the renderer in [workers/film3d](workers/film3d/README.md).
+Drafting, previews and videos start their own background work, so no queue worker is needed. The plan format is in [contracts/film](contracts/film/README.md) and the renderer in [workers/film3d](workers/film3d/README.md).
 
 Older drafts are in Videos. Select a draft to edit, archive or delete it. If another tab changed it first, the studio reports a conflict instead of overwriting. Settings edit the active brand and can show or hide example data without deleting drafts. In Overview, select a metric card and use the period and platform filters to explore sample performance.
 
