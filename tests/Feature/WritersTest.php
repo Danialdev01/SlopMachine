@@ -404,10 +404,19 @@ class WritersTest extends TestCase
             $this->fakeClaude($result, $reason === 'claude_error' ? 1 : 0);
             $this->fails($reason, $write);
         }
+        config(['films.writer_wait' => 0]);
         $lock = Cache::lock('claude-profile:'.$id, 60);
         $lock->get();
         $this->fails('writer_busy', $write);
         $lock->release();
+        // A worker that died while writing does not keep the account busy.
+        $dead = gethostname().':999999999:gone';
+        Cache::lock('claude-profile:'.$id, 60, $dead)->get();
+        Cache::put('claude-profile:'.$id.':holder', $dead, 60);
+        $this->fakeClaude(['subtype' => 'success', 'is_error' => false, 'result' => 'The film']);
+        $this->assertSame('The film', $write());
+        $this->assertTrue(($free = Cache::lock('claude-profile:'.$id, 60))->get());
+        $free->release();
         config(['services.claude.binary' => $this->root.'/none']);
         $this->fails('writer_blocked', $write);
     }

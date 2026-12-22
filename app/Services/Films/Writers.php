@@ -115,13 +115,47 @@ final class Writers
         };
     }
 
-    private static function exclusive(string $lock, callable $work): string
+    /**
+     * One reply at a time per subscription account. The holder records its host and process, so a worker that
+     * died (killed, server restarted) does not block the account until the lock expires. A job that was just
+     * cancelled gets a few seconds to let go.
+     */
+    private static function exclusive(string $name, callable $work): string
     {
-        $reply = Cache::lock($lock, 1000)->get($work);
-        if ($reply === false) {
-            throw new ServiceFailed('writer_busy', 'This account is already writing. Try again when it finishes.');
+        $holder = $name.':holder';
+        $owner = gethostname().':'.getmypid().':'.bin2hex(random_bytes(8));
+        $lock = Cache::lock($name, 1000, $owner);
+        $deadline = microtime(true) + max(0, (int) config('films.writer_wait', 5));
+        while (! $lock->get()) {
+            $held = Cache::get($holder);
+            if (is_string($held) && self::dead($held)) {
+                Cache::restoreLock($name, $held)->release();
+                Cache::forget($holder);
+
+                continue;
+            }
+            if (microtime(true) >= $deadline) {
+                throw new ServiceFailed('writer_busy', 'This account is already writing. Try again when it finishes.');
+            }
+            usleep(250_000);
+        }
+        Cache::put($holder, $owner, 1000);
+        try {
+            return $work();
+        } finally {
+            Cache::forget($holder);
+            $lock->release();
+        }
+    }
+
+    /** True when the lock owner was a process on this machine that no longer runs. */
+    private static function dead(string $owner): bool
+    {
+        [$host, $pid] = array_pad(explode(':', $owner), 2, '');
+        if ($host !== gethostname() || ! ctype_digit($pid) || (int) $pid < 1) {
+            return false;
         }
 
-        return $reply;
+        return function_exists('posix_kill') ? ! posix_kill((int) $pid, 0) && posix_get_last_error() === 3 : ! file_exists('/proc/'.$pid);
     }
 }

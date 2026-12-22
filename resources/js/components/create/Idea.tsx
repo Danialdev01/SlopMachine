@@ -3,6 +3,7 @@ import { ArrowRight, ImagePlus, Plus, Sparkles, Trash2, Undo2, X } from 'lucide-
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useStudio } from '../../context'
 import { Problem, Progress } from './parts'
+import { StylePicker } from './StylePicker'
 import { active, type Act, type Ai, type CreateData, type Film, type Writer } from './types'
 
 const lengths: [number, string][] = [
@@ -55,6 +56,7 @@ export function Idea({
         keep: string[]
         writer: string
         model: string
+        style: string | null
     }>({
         title: film?.title ?? '',
         description:
@@ -68,6 +70,7 @@ export function Idea({
         keep: film?.images.map((i) => i.id) ?? [],
         writer: ai.writer || (first?.id ?? ''),
         model: ai.writer ? ai.model : (first?.models[0]?.id ?? ''),
+        style: film?.style ?? null,
     })
     const { data: idea, setData, errors } = form
     useEffect(() => {
@@ -124,6 +127,9 @@ export function Idea({
 
     const improving = film?.job?.task === 'idea' ? film.job : null
     const before = improving?.state === 'succeeded' ? improving.before : null
+    /** Improve with AI filled in the style while it was on Auto. */
+    const picked =
+        !!before && before.style == null && !!film?.style && idea.style === film.style
     /** Saves the idea first, so the AI and the owner always see the same one. */
     const submit = (after: (saved: Film) => void) => {
         form.transform((d) => ({
@@ -217,11 +223,20 @@ export function Idea({
                         <Sparkles size={15} aria-hidden="true" />
                         Improve with AI
                     </button>
-                    {before && idea.description !== before.description && (
+                    {before &&
+                        (idea.description !== before.description ||
+                            idea.style !== (before.style ?? null)) && (
                         <button
                             type="button"
                             className="create-button"
-                            onClick={() => setData((d) => ({ ...d, ...before }))}
+                            onClick={() =>
+                                setData((d) => ({
+                                    ...d,
+                                    title: before.title,
+                                    description: before.description,
+                                    style: before.style ?? null,
+                                }))
+                            }
                         >
                             <Undo2 size={15} aria-hidden="true" />
                             Put mine back
@@ -230,9 +245,17 @@ export function Idea({
                     <small>
                         {!writer || writer.kind === 'manual'
                             ? 'Choose a connected AI under Who writes it to use this.'
-                            : `${writer.name} rewrites the title and description.`}
+                            : idea.style
+                              ? `${writer.name} rewrites the title and description.`
+                              : `${writer.name} rewrites the title and description, and picks a style.`}
                     </small>
                 </div>
+                <StylePicker
+                    styles={data.styles}
+                    value={idea.style}
+                    picked={picked}
+                    change={(id) => setData('style', id)}
+                />
                 <div className="create-pair">
                     <fieldset className="create-chips">
                         <legend>Language</legend>

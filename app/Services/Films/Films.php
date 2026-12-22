@@ -18,7 +18,7 @@ final class Films
 {
     public const LIMITS = ['images' => 6, 'image_mb' => 8, 'links' => 5];
 
-    private const STAGES = ['draft' => 'Writing the draft', 'preview' => 'Drawing the preview', 'video' => 'Making the video'];
+    private const STAGES = ['draft' => 'Writing the draft', 'preview' => 'Drawing the preview', 'designs' => 'Drawing the designs', 'video' => 'Making the video'];
 
     private static function table(object $brand)
     {
@@ -41,8 +41,8 @@ final class Films
         return ['film' => $film ? self::read($brand, $film) : null,
             'films' => self::cards($brand, limit: 8),
             'writers' => Writers::options($brand),
-            'templates' => [['id' => SkillKit::ID, 'name' => '3D Animated Template', 'about' => 'Simple characters in lit 3D worlds, filmed by a moving camera.', 'ready' => SkillKit::reason() === null, 'reason' => SkillKit::reason()]],
-            'voice' => self::voice($brand), 'vocabulary' => FilmContract::vocabulary(),
+            'templates' => [['id' => SkillKit::ID, 'name' => '3D Animated Template', 'about' => 'Simple characters in lit 3D worlds, filmed by a moving camera.', 'ready' => SkillKit::reason() === null, 'reason' => SkillKit::reason()], Explainer::card($film)],
+            'styles' => Styles::page(), 'voice' => self::voice($brand), 'vocabulary' => FilmContract::vocabulary(),
             'stories' => array_map(fn ($id, $s) => ['id' => $id, 'label' => $s['label'], 'about' => $s['about']], array_keys(Craft::STORIES), Craft::STORIES),
             'limits' => self::LIMITS];
     }
@@ -89,9 +89,15 @@ final class Films
         return ['id' => $film->id, 'title' => $film->title, 'description' => $film->description, 'language' => $film->language, 'seconds' => (int) $film->seconds,
             'writer' => $film->writer, 'model' => $film->model, 'links' => json_decode($film->links, true),
             'images' => array_map(fn ($i) => ['id' => $i['id'], 'name' => $i['name'], 'url' => $url($i['file'])], json_decode($film->images, true)),
-            'step' => self::step($film), 'template' => $film->template, 'plan' => $plan, 'version' => (int) $film->version, 'approved' => $film->approved === null ? null : (int) $film->approved,
+            'step' => self::step($film), 'template' => $film->template, 'style' => $film->style, 'plan' => $plan, 'version' => (int) $film->version, 'approved' => $film->approved === null ? null : (int) $film->approved,
             'previews' => $shown, 'preview_stale' => $plan !== null && self::stale($film) !== [], 'stale_shots' => self::stale($film),
-            'job' => $job ? ['id' => $job->id, 'kind' => $job->kind, 'task' => $input['task'] ?? null, 'before' => ($input['task'] ?? null) === 'idea' ? $input['before'] : null, 'state' => $job->state, 'progress' => json_decode((string) $job->progress, true), 'error' => $job->error, 'behind' => $job->state === 'queued' && FilmWorker::behind($film, $job),
+            'designs' => $plan ? array_map(fn ($d) => ['kind' => $d['kind'], 'id' => $d['id'], 'url' => $url($d['file']), 'stale' => $d['digest'] !== self::designDigest($film, $plan, $d['kind'], $d['id'])],
+                json_decode((string) $film->designs, true)['images'] ?? []) : [],
+            'speakers' => $plan ? FilmContract::speakers($plan) : [],
+            'voices' => (object) (json_decode((string) $film->voices, true) ?: []),
+            'voice_suggestions' => (object) array_map(fn ($list) => array_map(fn ($v) => array_diff_key($v, ['preview' => 1, 'owner_id' => 1]) + ['sample' => $v['preview'] !== ''], $list),
+                json_decode((string) $film->voice_suggestions, true) ?: []),
+            'job' => $job ? ['id' => $job->id, 'kind' => $job->kind, 'task' => $input['task'] ?? null, 'target' => $input['target'] ?? null, 'before' => ($input['task'] ?? null) === 'idea' ? $input['before'] : null, 'state' => $job->state, 'progress' => json_decode((string) $job->progress, true), 'error' => $job->error, 'behind' => $job->state === 'queued' && FilmWorker::behind($film, $job),
                 'started_at' => $job->started_at ? Carbon::parse($job->started_at)->toIso8601ZuluString() : null] : null,
             'undo' => self::undoable($film, $job) !== null,
             'video' => $video ? ['url' => $url($video['file']), 'download' => $url($video['file']).'?download=1', 'cover' => $url($video['cover']), 'duration_ms' => $video['duration_ms'],
@@ -130,10 +136,58 @@ final class Films
     public static function digest(array $plan, int $shot): string
     {
         $s = $plan['shots'][$shot];
-        unset($s['direction'], $s['sound'], $s['visual'], $s['beat']);
+        unset($s['direction'], $s['sound'], $s['visual'], $s['beat'], $s['speaker']);
         $used = array_merge(array_column($s['actors'], 'id'), array_column($s['props'], 'kind'));
 
         return hash('sha256', json_encode([$s, array_values(array_filter([...$plan['cast'], ...$plan['objects']], fn ($x) => in_array($x['id'], $used, true)))], JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * The design sheet's items: each character, set (place, time and light) and object, with a one-item
+     * shot the 3D template can draw and the explainer design scene can follow.
+     *
+     * @return list<array{kind: string, id: string, name: string, shot: array}>
+     */
+    public static function sheet(array $plan): array
+    {
+        $shots = $plan['shots'];
+        $where = fn (callable $uses) => current(array_filter($shots, $uses)) ?: $shots[0];
+        $base = fn (array $from, string $line, string $visual) => ['beat' => mb_substr($line, 0, 40), 'speaker' => 'narrator', 'line' => $line, 'direction' => '', 'visual' => $visual,
+            'set' => $from['set'], 'time' => $from['time'], 'light' => $from['light'], 'effect' => 'none', 'sound' => '', 'actors' => [], 'props' => []];
+        $items = [];
+        foreach ($plan['cast'] as $c) {
+            $shot = $base($where(fn ($s) => in_array($c['id'], array_column($s['actors'], 'id'), true)), 'Character: '.($c['name'] ?: $c['id']), 'Character design. '.($c['description'] ?: $c['role']));
+            $shot['camera'] = ['framing' => 'medium', 'move' => 'push_in', 'focus' => $c['id']];
+            $shot['actors'] = [['id' => $c['id'], 'at' => [0, 0], 'facing' => 'right', 'mood' => 'grin', 'action' => 'wave', 'held' => 'none']];
+            $items[] = ['kind' => 'cast', 'id' => $c['id'], 'name' => $c['name'] ?: $c['id'], 'shot' => $shot];
+        }
+        $notes = array_column(array_map(fn ($n) => ['key' => "{$n['set']}:{$n['time']}:{$n['light']}"] + $n, $plan['sets'] ?? []), 'description', 'key');
+        foreach (array_unique(array_map(fn ($s) => FilmContract::setKey($s), $shots)) as $key) {
+            $from = $where(fn ($s) => FilmContract::setKey($s) === $key);
+            $shot = $base($from, 'Set: '.str_replace(':', ', ', $key), 'Set design, no characters. '.($notes[$key] ?? $from['visual']));
+            $shot['camera'] = ['framing' => 'wide', 'move' => 'drift', 'focus' => 'scene'];
+            $items[] = ['kind' => 'set', 'id' => $key, 'name' => ucfirst(str_replace(':', ', ', $key)), 'shot' => $shot];
+        }
+        foreach ($plan['objects'] as $o) {
+            $shot = $base($where(fn ($s) => in_array($o['id'], array_column($s['props'], 'kind'), true)), 'Object: '.($o['name'] ?: $o['id']), 'Object design. '.($o['name'] ?: $o['id']));
+            $shot['camera'] = ['framing' => 'medium', 'move' => 'orbit', 'focus' => $o['id']];
+            $shot['props'] = [['kind' => $o['id'], 'at' => [0, 0], 'scale' => 1, 'turn' => 0, 'color' => '', 'motion' => 'none', 'text' => '']];
+            $items[] = ['kind' => 'object', 'id' => $o['id'], 'name' => $o['name'] ?: $o['id'], 'shot' => $shot];
+        }
+
+        return array_slice($items, 0, 40);
+    }
+
+    /** A design is current while its item, the style and the template are unchanged. */
+    public static function designDigest(object $film, array $plan, string $kind, string $id): string
+    {
+        $item = match ($kind) {
+            'cast' => current(array_filter($plan['cast'], fn ($c) => $c['id'] === $id)),
+            'object' => current(array_filter($plan['objects'], fn ($o) => $o['id'] === $id)),
+            default => [$id, current(array_filter($plan['sets'] ?? [], fn ($n) => "{$n['set']}:{$n['time']}:{$n['light']}" === $id))],
+        };
+
+        return hash('sha256', json_encode([$item, $film->style, $film->template], JSON_THROW_ON_ERROR));
     }
 
     /** @return list<int> shots whose frame is missing or out of date */
@@ -165,7 +219,7 @@ final class Films
             $images[] = self::picture($id, $upload);
         }
         $row = ['title' => $data['title'], 'description' => $data['description'], 'language' => $data['language'], 'seconds' => $data['seconds'],
-            'writer' => $data['writer'], 'model' => $data['model'], 'links' => json_encode($data['links'], JSON_THROW_ON_ERROR), 'images' => json_encode($images, JSON_THROW_ON_ERROR), 'updated_at' => now()];
+            'writer' => $data['writer'], 'model' => $data['model'], 'style' => $data['style'] ?? null, 'links' => json_encode($data['links'], JSON_THROW_ON_ERROR), 'images' => json_encode($images, JSON_THROW_ON_ERROR), 'updated_at' => now()];
         if ($film) {
             self::table($brand)->where('id', $id)->update($row);
             foreach (array_diff(array_column(json_decode($film->images, true), 'file'), array_column($images, 'file')) as $file) {
@@ -198,12 +252,12 @@ final class Films
     }
 
     /** Save a checked plan. The version must be the one the owner was looking at. */
-    public static function plan(object $brand, object $film, array $plan, int $version): void
+    public static function plan(object $brand, object $film, array $plan, int $version, ?string $style = null): void
     {
         self::idle($film);
         $same = json_encode(json_decode((string) $film->plan, true)) === json_encode($plan);
         $saved = $same && $version === (int) $film->version || self::table($brand)->where('id', $film->id)->where('version', $version)
-            ->update(['plan' => json_encode($plan, JSON_THROW_ON_ERROR), 'version' => $version + 1, 'approved' => null, 'updated_at' => now()]);
+            ->update(['plan' => json_encode($plan, JSON_THROW_ON_ERROR), 'version' => $version + 1, 'approved' => null, 'updated_at' => now()] + ($style ? ['style' => $style] : []));
         if (! $saved) {
             throw ValidationException::withMessages(['plan' => 'This draft changed in another window. Reload the page to get the latest version.']);
         }
@@ -237,7 +291,9 @@ final class Films
 
     public static function choose(object $brand, object $film, string $template): void
     {
-        self::table($brand)->where('id', $film->id)->whereNotNull('plan')->update(['template' => $template, 'updated_at' => now()])
+        // Another template draws other pictures, so its stills and their approval go.
+        $redraw = $film->template !== null && $film->template !== $template ? ['previews' => '{}', 'approved' => null] : [];
+        self::table($brand)->where('id', $film->id)->whereNotNull('plan')->update(['template' => $template, 'updated_at' => now()] + $redraw)
             ?: throw ValidationException::withMessages(['film' => 'Write the draft first.']);
     }
 

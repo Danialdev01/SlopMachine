@@ -7,6 +7,7 @@ use App\Support\ServiceFailed;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
 
 /**
  * Runs the same HyperFrames worker on the owner's Modal account (workers/modal/app.py). The render
@@ -15,7 +16,8 @@ use Illuminate\Support\Facades\Http;
  */
 final class Modal
 {
-    public const ENDPOINT = '~^https://[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.modal\.run$~D';
+    /** The web address modal deploy prints, with an optional region label: https://ws--app-web.modal.run or https://ws--app-web.us-east.modal.run */
+    public const ENDPOINT = '~^https://[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)?\.modal\.run$~D';
 
     /** Same wall-clock bound as the local worker, including a cold start. */
     public const SECONDS = 1200;
@@ -99,6 +101,123 @@ final class Modal
         }
     }
 
+    /** Wall-clock bounds of the film function in workers/modal/app.py (FILM_SECONDS). */
+    public const FILM_SECONDS = ['stills' => 1200, 'video' => 7200];
+
+    /** Whether films for this brand draw on Modal: switched on, connected and not blocked. */
+    public static function forFilms(object $brand): bool
+    {
+        return config('studio.modal.enabled') && Services::connection($brand, 'modal') !== null;
+    }
+
+    /**
+     * Draw a film request (workers/film3d) on Modal and download its files into $dir. Returns the renderer's
+     * report, or null when cancelled. A failed drawing throws RuntimeException with the renderer's error,
+     * so the caller can repair a scene exactly as for a local run.
+     *
+     * @param  array<string, string>  $voices  line-N.mp3 => bytes
+     * @param  callable(): bool  $active
+     * @param  callable(int, int, string): void  $progress
+     */
+    public static function film(object $brand, array $request, array $voices, string $dir, callable $active, callable $progress): ?array
+    {
+        $connection = Services::guard($brand, 'modal');
+        $limit = self::FILM_SECONDS[$request['mode']];
+        $job = (string) Str::uuid();
+        $hold = Services::hold($brand, 'modal', "modal-film:$job", $limit);
+        $started = microtime(true);
+        $elapsed = fn () => min($limit, max(1, (int) ceil(microtime(true) - $started)));
+        $finished = false;
+        try {
+            $response = self::http($connection)->timeout(300)->post('/films', ['job' => $job, 'request' => $request,
+                'voices' => (object) array_map('base64_encode', $voices)]);
+            if (! $response->successful()) {
+                $finished = true;
+                $response->serverError() ? Services::unknown($hold) : Services::release($hold);
+                throw self::refused($response->status());
+            }
+            $misses = 0;
+            $seen = null;
+            while (true) {
+                if (! $active()) {
+                    return null;
+                }
+                // A cold start builds nothing, but allow it a few minutes on top of the function's own limit.
+                if (microtime(true) - $started > $limit + 300) {
+                    throw new ServiceFailed('modal_timeout', 'The Modal render took longer than '.intdiv($limit, 60).' minutes.');
+                }
+                try {
+                    $response = self::http($connection)->get("/films/$job");
+                    $misses = 0;
+                } catch (ConnectionException $e) {
+                    if (++$misses > 5) {
+                        throw $e;
+                    }
+                    sleep((int) config('studio.modal.poll_seconds'));
+
+                    continue;
+                }
+                if ($response->status() !== 202) {
+                    break;
+                }
+                $p = $response->json('progress');
+                if (is_array($p) && $p !== $seen) {
+                    $seen = $p;
+                    $progress((int) ($p['done'] ?? 0), (int) ($p['total'] ?? 0), (string) ($p['step'] ?? ''));
+                }
+                sleep((int) config('studio.modal.poll_seconds'));
+            }
+            if (! $response->successful()) {
+                throw self::refused($response->status());
+            }
+            $used = min($limit, max(1, (int) ceil((float) $response->json('seconds'))));
+            if ($response->json('state') !== 'succeeded') {
+                Services::settle($hold, $used, $job);
+                $finished = true;
+                throw new \RuntimeException('Renderer stopped: Error: '.mb_substr((string) ($response->json('error') ?: 'The render failed on Modal.'), 0, 300));
+            }
+            foreach (array_filter((array) $response->json('files'), fn ($n) => is_string($n) && preg_match('/^(?:shot-\d{1,2}\.jpg|film\.mp4|cover\.jpg)$/D', $n)) as $name) {
+                self::fetch($connection, "/films/$job/files/$name", "$dir/$name", 600 << 20);
+            }
+            Services::settle($hold, $used, $job);
+            $finished = true;
+            $output = $response->json('output');
+            if (! is_array($output)) {
+                throw new \RuntimeException('Renderer output failed its check.');
+            }
+
+            return $output;
+        } catch (ConnectionException) {
+            if (! $finished) {
+                Services::unknown($hold);
+                $finished = true;
+            }
+            throw new ServiceFailed('modal_unknown', 'Modal stopped answering. The render may still have used credit. Check your Modal dashboard.');
+        } finally {
+            if (! $finished) {
+                Services::settle($hold, $elapsed());
+            }
+            rescue(fn () => self::http($connection)->timeout(20)->delete("/films/$job"), null, false);
+        }
+    }
+
+    private static function fetch(object $connection, string $path, string $file, int $max): void
+    {
+        $response = self::http($connection)->timeout(600)->sink($file)->withOptions(['progress' => function ($total, $done) use ($max) {
+            if ($total > $max || $done > $max) {
+                throw new ServiceFailed('modal_size', 'The Modal result is too large.');
+            }
+        }])->get($path);
+        if (! $response->successful()) {
+            throw self::refused($response->status());
+        }
+        // Http::fake() does not write sinks.
+        if (! is_file($file) || filesize($file) === 0) {
+            file_put_contents($file, $response->body());
+        }
+        chmod($file, 0600);
+    }
+
     private static function download(object $connection, string $job, array $manifest, array $files, string $dir): void
     {
         $wanted = ['out.mp4', 'cover.png'];
@@ -150,6 +269,9 @@ final class Modal
             throw self::refused(409);
         }
 
-        return ['ok' => true, 'message' => 'Connected · renderer '.HyperFrames::BUILD, 'at' => now()->toIso8601ZuluString()];
+        $films = array_values(array_intersect(['explainer', '3d'], (array) $response->json('films')));
+        $names = ['explainer' => 'Explainer styles', '3d' => '3D template'];
+
+        return ['ok' => true, 'message' => 'Connected · renderer '.HyperFrames::BUILD.' · films: '.($films ? implode(', ', array_map(fn ($f) => $names[$f], $films)) : 'none, deploy again'), 'at' => now()->toIso8601ZuluString()];
     }
 }

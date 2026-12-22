@@ -75,6 +75,7 @@ trait SubscriptionHome
         $rest = '';
         $last = null;
         $searches = 0;
+        $chars = 0;
         try {
             while ($process->isRunning()) {
                 $lines = explode("\n", $rest.$process->getIncrementalOutput());
@@ -82,9 +83,15 @@ trait SubscriptionHome
                 $step = null;
                 foreach ($lines as $line) {
                     $found = is_array($event = json_decode($line, true)) ? $label($event) : null;
+                    // A streamed piece of the reply: count it, it is not a step.
+                    if (is_int($found)) {
+                        $chars += $found;
+
+                        continue;
+                    }
                     $step = $found === 'search' ? 'Checking facts online, search '.++$searches : ($found ?? $step);
                 }
-                $tick($step === $last ? null : $step);
+                $tick($step === $last ? null : $step, $chars ? ['chars' => $chars] : []);
                 $last = $step ?? $last;
                 $process->checkTimeout();
                 usleep(500_000);

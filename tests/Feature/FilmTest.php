@@ -2,13 +2,18 @@
 
 namespace Tests\Feature;
 
+use App\Services\Films\Explainer;
 use App\Services\Films\FilmContract;
+use App\Services\Films\FilmPrompt;
+use App\Services\Films\FilmRevision;
 use App\Services\Films\Films;
 use App\Services\Films\FilmWorker;
 use App\Services\Films\InvalidFilm;
+use App\Services\Films\Progress;
 use App\Services\OwnerProvisioner;
 use App\Services\Spend;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
@@ -91,7 +96,7 @@ class FilmTest extends TestCase
     {
         $job = DB::table('film_jobs')->where('state', 'queued')->sole();
         $writer = DB::table('films')->where('id', $job->film_id)->value('writer');
-        $lane = in_array($job->kind, ['draft', 'ask'], true) ? "write-$writer" : $job->kind;
+        $lane = in_array($job->kind, ['draft', 'ask'], true) ? "write-$writer" : ($job->kind === 'designs' ? 'preview' : $job->kind);
         Process::assertRan(fn ($ran) => str_starts_with($ran->command, 'setsid -f ') && str_contains($ran->command, "'studio:film-worker' '$lane'"));
         $this->artisan('studio:film-worker', ['lane' => $lane])->assertSuccessful();
 
@@ -199,16 +204,17 @@ class FilmTest extends TestCase
     }
 
     /** A saved Claude profile whose stand-in CLI gives these replies in turn and records each request. */
-    private function ai(array ...$replies): array
+    /** A stand-in Claude Code CLI that answers with these replies in turn: arrays as JSON, strings as they are. */
+    private function ai(array|string ...$replies): array
     {
         foreach ($replies as $i => $reply) {
-            file_put_contents("$this->root/reply-$i", json_encode(['type' => 'result', 'subtype' => 'success', 'is_error' => false, 'result' => json_encode($reply)]));
+            file_put_contents("$this->root/reply-$i", json_encode(['type' => 'result', 'subtype' => 'success', 'is_error' => false, 'result' => is_string($reply) ? $reply : json_encode($reply)]));
         }
         $root = var_export($this->root, true);
         file_put_contents("$this->root/claude", "#!/usr/bin/env php\n<?php\n\$r=$root; \$n=count(glob(\"\$r/asked-*\")); file_put_contents(\"\$r/asked-\$n\", json_encode([\$argv, stream_get_contents(STDIN)])); readfile(\"\$r/reply-\$n\");\n");
         chmod("$this->root/claude", 0700);
         config(['services.claude.binary' => "$this->root/claude"]);
-        if (! $id = DB::table('studio_connections')->value('id')) {
+        if (! $id = DB::table('studio_connections')->where('platform', 'claude-code')->value('id')) {
             DB::table('studio_connections')->insert(['id' => $id = (string) Str::uuid(), 'brand_id' => $this->brand->id, 'platform' => 'claude-code', 'label' => 'Main',
                 'secret' => Crypt::encryptString('sk-ant-oat01-example-token-example'), 'created_at' => now(), 'updated_at' => now()]);
         }
@@ -304,6 +310,318 @@ class FilmTest extends TestCase
         $this->assertSame(['manual', null], [$this->film()->writer, $this->film()->model]);
     }
 
+    public function test_the_owner_chooses_a_style_or_the_ai_picks_one_on_auto(): void
+    {
+        $this->get('/create')->assertOk()->assertInertia(fn ($page) => $page->has('create.styles.styles', 132)->has('create.styles.collections', 8)
+            ->where('create.styles.styles.0.image', '/styles/macbook-3d-showcase.webp'));
+        $this->assertFileExists(public_path('styles/macbook-3d-showcase.webp'));
+        $this->post('/v1/films', $this->idea(['style' => 'not-a-style']))->assertSessionHasErrors('style');
+        $id = $this->create();
+        $this->assertNull($this->film()->style);
+        $prompt = fn (int $n) => json_decode(json_decode(file_get_contents("$this->root/asked-$n"), true)[1], true)['message']['content'][0]['text'];
+        $ai = $this->ai(
+            ['title' => 'Better', 'description' => 'A better idea.', 'style' => 'made-up'],
+            ['title' => 'Better', 'description' => 'A better idea.', 'style' => 'kurzgesagt-cosmos'],
+            ['title' => 'Mine kept', 'description' => 'Still mine.', 'style' => 'kurzgesagt-cosmos'],
+            ['style' => '3d-globe-network'] + $this->plan(),
+        );
+
+        // On Auto, Improve with AI picks a style; an unknown id goes back to the AI once.
+        $this->post("/v1/films/$id/ask", ['task' => 'idea'] + $ai)->assertSessionHasNoErrors();
+        $this->assertSame('succeeded', $this->work()->state);
+        $film = $this->shown($id);
+        $this->assertSame(['Better', 'kurzgesagt-cosmos', null], [$film['title'], $film['style'], $film['job']['before']['style']]);
+        $this->assertStringContainsString('VIDEO STYLES', $prompt(0));
+        $this->assertStringContainsString('stick-qa-history: Stick-Figure History Q&A.', $prompt(0));
+        $this->assertStringContainsString('"style" must be one of the style ids', $prompt(1));
+
+        // A style the owner chose is kept and steers the AI.
+        $this->post("/v1/films/$id/idea", $this->idea(['style' => 'stick-qa-history']) + $ai)->assertSessionHasNoErrors();
+        $this->post("/v1/films/$id/ask", ['task' => 'idea'] + $ai)->assertSessionHasNoErrors();
+        $this->work();
+        $film = $this->shown($id);
+        $this->assertSame(['Mine kept', 'stick-qa-history', 'stick-qa-history'], [$film['title'], $film['style'], $film['job']['before']['style']]);
+        $this->assertStringContainsString('VIDEO STYLE: Stick-Figure History Q&A.', $prompt(2));
+        $this->assertStringNotContainsString('VIDEO STYLES', $prompt(2));
+
+        // Back on Auto, the draft picks one, and it is not part of the plan.
+        $this->post("/v1/films/$id/idea", $this->idea() + $ai)->assertSessionHasNoErrors();
+        $this->assertNull($this->film()->style);
+        $this->post("/v1/films/$id/draft", $ai)->assertSessionHasNoErrors();
+        $this->assertSame('succeeded', $this->work()->state);
+        $film = $this->shown($id);
+        $this->assertSame(['3d-globe-network', 1], [$film['style'], $film['version']]);
+        $this->assertArrayNotHasKey('style', $film['plan']);
+        $this->assertStringContainsString('Add a top-level "style"', $prompt(3));
+        $this->assertStringContainsString('VIDEO STYLE: 3D Subsea & Orbital Network.', FilmPrompt::draft($this->film(), 0));
+
+        // A pasted reply can pick one too, while on Auto.
+        $this->post("/v1/films/$id/idea", $this->idea())->assertSessionHasNoErrors();
+        $this->post("/v1/films/$id/import", ['reply' => json_encode(['style' => 'nope'] + $this->plan())])->assertSessionHasErrors('reply');
+        $this->post("/v1/films/$id/import", ['reply' => json_encode(['style' => 'cgpgrey-stick-logic'] + $this->plan(['title' => 'Pasted']))])->assertSessionHasNoErrors();
+        $this->assertSame('cgpgrey-stick-logic', $this->film()->style);
+    }
+
+    public function test_the_explainer_template_has_the_ai_write_a_scene_and_fixes_it_when_it_fails(): void
+    {
+        $engine = "$this->root/engine";
+        foreach (['core/runtime/stage.js' => '', 'core/runtime/motion.js' => '', 'node_modules/three/build/three.module.js' => '',
+            'styles/stick-qa-history/STYLE.md' => "# Stick\nINK-RULE", 'styles/stick-qa-history/demo/index.html' => '<script>DEMO-CODE</script>'] as $file => $text) {
+            File::ensureDirectoryExists(dirname("$engine/$file"));
+            file_put_contents("$engine/$file", $text);
+        }
+        $scene = fn (string $marker) => "Here:\n```js\nimport * as THREE from 'three';\nimport { ExplainerStage } from '/core/runtime/stage.js';\n// $marker\n".str_repeat("// a line that pads the module\n", 8)
+            ."const st = new ExplainerStage({ captions: FILM.captions });\nst.start((t, s) => s.drawCaptions(t));\n```";
+        $ai = $this->ai("```js\nfetch('https://example.com'); import x from 'left-pad';\n".str_repeat("// pad\n", 40).'```', $scene('BROKEN'), $scene('GOOD'));
+        $id = $this->drafted();
+
+        config(['films.explainer' => "$this->root/missing"]);
+        $this->get("/create/$id")->assertInertia(fn ($page) => $page->where('create.templates.1.id', 'explainer')->where('create.templates.1.ready', false)
+            ->where('create.templates.1.reason', fn ($r) => str_contains($r, 'fetch-explainer-video.sh')));
+        config(['films.explainer' => $engine]);
+        $this->post("/v1/films/$id/template", ['template' => 'explainer'])->assertSessionHasErrors('template');
+        $this->post("/v1/films/$id/idea", $this->idea(['style' => 'stick-qa-history'] + $ai))->assertSessionHasNoErrors();
+        $this->get("/create/$id")->assertInertia(fn ($page) => $page->where('create.templates.1.ready', true));
+        $this->post("/v1/films/$id/template", ['template' => 'explainer'])->assertSessionHasNoErrors();
+
+        $this->post("/v1/films/$id/preview")->assertSessionHasNoErrors();
+        $job = $this->work();
+        $this->assertSame('succeeded', $job->state, (string) $job->error);
+        $sent = array_map(fn ($n) => json_decode(json_decode(file_get_contents("$this->root/asked-$n"), true)[1], true)['message']['content'][0]['text'], range(0, 2));
+        $this->assertStringContainsString('INK-RULE', $sent[0]);
+        $this->assertStringContainsString('DEMO-CODE', $sent[0]);
+        $this->assertStringContainsString('"/core/runtime/motion.js"', $sent[0]);
+        $this->assertStringContainsString('The locksmith stops at tooth number 3.', $sent[0]);
+        $this->assertStringContainsString('Do not use fetch().', $sent[1]);
+        $this->assertStringContainsString('Do not import \"left-pad\"', json_encode($sent[1]));
+        $this->assertStringContainsString('ReferenceError: BROKEN is not defined', $sent[2]);
+        $saved = json_decode($this->film()->scene, true);
+        $this->assertStringContainsString('// GOOD', $saved['code']);
+        $this->assertSame([1, 'stick-qa-history'], [$saved['version'], $saved['style']]);
+        $this->assertCount(6, $this->shown($id)['previews']);
+        $this->assertArrayNotHasKey('scene', $this->shown($id));
+
+        $this->post("/v1/films/$id/approve", ['version' => 1])->assertSessionHasNoErrors();
+        $this->assertSame('succeeded', $this->work()->state);
+        $this->assertNotNull($this->shown($id)['video']);
+
+        DB::table('films')->where('id', $id)->update(['scene' => json_encode(['version' => 0] + $saved)]);
+        $this->post("/v1/films/$id/video", ['voice' => 'studio'])->assertSessionHasNoErrors();
+        $failed = $this->work();
+        $this->assertSame('failed', $failed->state);
+        $this->assertStringContainsString('Draw the preview again', $failed->error);
+
+        // Back to the 3D template: its stills and the approval go.
+        $this->post("/v1/films/$id/template", ['template' => 'animated_3d'])->assertSessionHasNoErrors();
+        $this->assertSame([[], null], [$this->shown($id)['previews'], $this->shown($id)['approved']]);
+    }
+
+    public function test_stills_draw_on_modal_when_it_is_connected_and_failures_come_back(): void
+    {
+        $endpoint = 'https://studio--slopmachine-render-web.us-east.modal.run';
+        config(['studio.modal.enabled' => true, 'studio.modal.poll_seconds' => 0, 'films.worker' => "$this->root/no-local-worker.py"]);
+        Spend::setControls($this->brand->workspace_id, ['paid_enabled' => true]);
+        $this->postJson('/studio-connections', ['brand_id' => $this->brand->id, 'platform' => 'modal', 'label' => 'Main', 'secret' => 'ws-private-secret',
+            'settings' => ['endpoint' => $endpoint, 'token_id' => 'wk-public-id']])->assertRedirect();
+        $id = $this->drafted();
+        DB::table('films')->where('id', $id)->update(['template' => 'animated_3d']);
+        ob_start();
+        imagejpeg(imagecreatetruecolor(36, 64));
+        $jpeg = ob_get_clean();
+        $files = array_map(fn ($i) => ['shot' => $i, 'file' => "shot-$i.jpg", 'sha256' => hash('sha256', $jpeg)], range(0, 5));
+        $polls = 0;
+        $fail = false;
+        Http::fake(["$endpoint/films" => Http::response(['id' => 'x'], 202),
+            "$endpoint/films/*/files/*" => Http::response($jpeg),
+            "$endpoint/films/*" => function (Request $r) use (&$polls, &$fail, $files) {
+                if ($r->method() === 'DELETE') {
+                    return Http::response(['ok' => true]);
+                }
+
+                return ++$polls % 2 ? Http::response(['state' => 'running', 'progress' => ['done' => 2, 'total' => 6, 'step' => 'stills']], 202)
+                    : Http::response($fail ? ['state' => 'failed', 'seconds' => 7, 'error' => 'Shot 1: "studio" is not a known set']
+                        : ['state' => 'succeeded', 'seconds' => 41.2, 'files' => array_column($files, 'file'), 'output' => ['ok' => true, 'files' => $files]]);
+            }]);
+
+        $this->post("/v1/films/$id/preview")->assertSessionHasNoErrors();
+        $job = $this->work();
+        $this->assertSame('succeeded', $job->state, (string) $job->error);
+        $this->assertCount(6, $this->shown($id)['previews']);
+        $sent = Http::recorded(fn ($r) => $r->method() === 'POST')->first()[0];
+        $this->assertTrue($sent->hasHeader('Modal-Key', 'wk-public-id') && $sent->hasHeader('Modal-Secret', 'ws-private-secret'));
+        $this->assertSame(['stills', '3d', 6], [$sent['request']['mode'], $sent['request']['backend'] ?? '3d', count($sent['request']['film']['shots'])]);
+        $usage = DB::table('service_usage')->sole();
+        $this->assertSame(['modal', 'settled', 42], [$usage->service, $usage->state, (int) $usage->used]);
+        Http::assertSent(fn ($r) => $r->method() === 'DELETE' && str_contains($r->url(), '/films/'));
+
+        $fail = true;
+        $this->post("/v1/films/$id/preview")->assertSessionHasNoErrors();
+        $failed = $this->work();
+        $this->assertSame('failed', $failed->state);
+        $this->assertStringContainsString('failed on the server', (string) $failed->error);
+        $second = DB::table('service_usage')->where('id', '!=', $usage->id)->sole();
+        $this->assertSame(['settled', 7], [$second->state, (int) $second->used]);
+        $this->assertCount(6, $this->shown($id)['previews'], 'a failed run leaves the stills alone');
+
+        Spend::setControls($this->brand->workspace_id, ['paid_enabled' => false]);
+        $this->post("/v1/films/$id/preview")->assertSessionHasNoErrors();
+        $this->assertStringContainsString('paid', strtolower((string) $this->work()->error));
+    }
+
+    public function test_speakers_cast_notes_and_one_item_changes(): void
+    {
+        $plan = $this->plan();
+        $plan['cast'][0]['description'] = 'A tired locksmith in a green apron.';
+        $plan['shots'][1]['speaker'] = 'hero';
+        $plan['shots'][2]['speaker'] = 'ghost';
+        $plan['sets'] = [['set' => 'workshop', 'time' => 'day', 'light' => 'lamp', 'description' => 'A cluttered bench under one lamp.'], ['set' => 'castle', 'time' => 'day', 'light' => 'sun', 'description' => 'Unused.']];
+        $checked = FilmContract::check($plan);
+        $this->assertSame(['narrator', 'hero', 'narrator'], array_column(array_slice($checked['shots'], 0, 3), 'speaker'));
+        $this->assertSame(['narrator' => 'Narrator', 'hero' => 'Lock'], FilmContract::speakers($checked));
+        $this->assertSame(['A cluttered bench under one lamp.'], array_column($checked['sets'], 'description'), 'notes for sets no shot uses are dropped');
+        $this->assertSame('A tired locksmith in a green apron.', $checked['cast'][0]['description']);
+
+        // A change aimed at one character touches only that character.
+        $next = FilmRevision::apply($checked, 'look', json_encode(['cast' => ['name' => 'Old Lock', 'outfit' => 'suit', 'description' => 'Older now.'], 'shots' => [['shot' => 1, 'set' => 'castle']]]), [], ['kind' => 'cast', 'id' => 'hero']);
+        $this->assertSame(['Old Lock', 'suit', 'Older now.', 'hero'], [$next['cast'][0]['name'], $next['cast'][0]['outfit'], $next['cast'][0]['description'], $next['cast'][0]['id']]);
+        $this->assertSame($checked['shots'], $next['shots']);
+        // A change aimed at a set moves only its shots and its note.
+        $next = FilmRevision::apply($checked, 'look', json_encode(['set' => ['time' => 'night'], 'description' => 'The bench at night.', 'shots' => [['shot' => 2, 'visual' => 'A dark bench', 'line' => 'Changed words']]]), [], ['kind' => 'set', 'id' => 'workshop:day:lamp']);
+        $this->assertSame(array_fill(0, 6, 'night'), array_column($next['shots'], 'time'));
+        $this->assertSame(['A dark bench', 'The locksmith stops at tooth number 2.'], [$next['shots'][1]['visual'], $next['shots'][1]['line']]);
+        $this->assertSame([['set' => 'workshop', 'time' => 'night', 'light' => 'lamp', 'description' => 'The bench at night.']], $next['sets']);
+
+        $prompt = FilmPrompt::ask((object) ['plan' => json_encode($checked), 'language' => 'en', 'style' => null, 'seconds' => 45], 'look', 'Older', [], 0, ['kind' => 'cast', 'id' => 'hero']);
+        $this->assertStringContainsString('Change only the character "hero"', $prompt);
+
+        $id = $this->drafted();
+        $ai = $this->ai(['cast' => ['description' => 'Now with a hat.', 'hat' => 'cap']]);
+        $this->post("/v1/films/$id/ask", ['task' => 'look', 'wish' => 'Give him a cap', 'target' => ['kind' => 'cast', 'id' => 'nobody']] + $ai)->assertSessionHasErrors('target');
+        $this->post("/v1/films/$id/ask", ['task' => 'look', 'wish' => 'Give him a cap', 'target' => ['kind' => 'cast', 'id' => 'hero']] + $ai)->assertSessionHasNoErrors();
+        $this->assertSame(['kind' => 'cast', 'id' => 'hero'], $this->shown($id)['job']['target']);
+        $job = $this->work();
+        $this->assertSame('succeeded', $job->state, (string) $job->error);
+        $progress = json_decode($job->progress, true);
+        $this->assertSame([3, 3], [$progress['index'], $progress['steps']]);
+        $this->assertSame('cap', $this->shown($id)['plan']['cast'][0]['hat']);
+        $this->assertGreaterThan(0, DB::table('film_timings')->count(), 'each AI call is timed for the next estimate');
+    }
+
+    public function test_the_design_sheet_draws_each_item_and_marks_changed_ones(): void
+    {
+        $id = $this->drafted();
+        DB::table('films')->where('id', $id)->update(['template' => 'animated_3d']);
+        $this->post("/v1/films/$id/designs")->assertSessionHasNoErrors();
+        $job = $this->work();
+        $this->assertSame(['succeeded', 'designs'], [$job->state, $job->kind], (string) $job->error);
+        $this->assertSame(100.0, (float) json_decode($job->progress, true)['percent']);
+        $designs = $this->shown($id)['designs'];
+        $this->assertSame([['cast', 'hero'], ['set', 'workshop:day:lamp']], array_map(fn ($d) => [$d['kind'], $d['id']], $designs));
+        $this->assertSame([false, false], array_column($designs, 'stale'));
+        $this->get($designs[0]['url'])->assertOk();
+
+        $plan = $this->shown($id)['plan'];
+        $plan['cast'][0]['description'] = 'Taller now.';
+        $this->put("/v1/films/$id/plan", ['version' => $this->film()->version, 'plan' => $plan])->assertSessionHasNoErrors();
+        $this->assertSame([true, false], array_column($this->shown($id)['designs'], 'stale'));
+        $this->assertSame(1, count(File::files(Films::folder($id))) - count($this->shown($id)['previews']) - 1, 'design files are kept');
+    }
+
+    public function test_the_ai_suggests_voices_per_speaker_and_the_owner_confirms_them(): void
+    {
+        config(['studio.elevenlabs.enabled' => true]);
+        Spend::setControls($this->brand->workspace_id, ['paid_enabled' => true]);
+        $this->ai(); // The AI's connection first: ai() reuses the first saved connection.
+        $this->postJson('/studio-connections', ['brand_id' => $this->brand->id, 'platform' => 'elevenlabs', 'label' => 'Main', 'secret' => 'sk-voice-key',
+            'settings' => ['voice_id' => 'Default0Voice01', 'model_id' => 'eleven_v4']])->assertRedirect();
+        $mine = ['voice_id' => 'Mine00000Voice1', 'name' => 'Mine', 'labels' => ['gender' => 'female'], 'preview_url' => 'https://storage.googleapis.com/a/mine.mp3'];
+        $library = fn ($n) => ['voice_id' => "Lib0000000Voice$n", 'public_owner_id' => 'Owner00000000001', 'name' => "Library $n", 'gender' => 'male', 'language' => 'en', 'preview_url' => "https://api.us.elevenlabs.io/v1/s/$n.mp3"];
+        Http::fake([
+            'https://api.elevenlabs.io/v2/voices*' => Http::response(['voices' => [$mine]]),
+            'https://api.elevenlabs.io/v1/shared-voices*' => Http::response(['voices' => [$library(1), $library(2), $library(3)]]),
+            'https://api.elevenlabs.io/v1/voices/add/*' => Http::response(['voice_id' => 'Added0000Voice1']),
+            'https://api.us.elevenlabs.io/*' => Http::response('ID3-sample-bytes'),
+        ]);
+        $plan = $this->plan();
+        $plan['shots'][1]['speaker'] = 'hero';
+        $id = $this->create();
+        $this->post("/v1/films/$id/import", ['reply' => json_encode($plan)])->assertSessionHasNoErrors();
+        $pick = fn ($ids) => array_map(fn ($v) => ['voice_id' => $v, 'reason' => 'Fits'], $ids);
+        $ai = $this->ai(['voices' => ['narrator' => $pick(['Mine00000Voice1', 'Lib0000000Voice1', 'Unknown'])]],
+            ['voices' => ['narrator' => $pick(['Mine00000Voice1', 'Lib0000000Voice1', 'Lib0000000Voice2']), 'hero' => $pick(['Lib0000000Voice3', 'Lib0000000Voice2', 'Mine00000Voice1'])]]);
+        $this->post("/v1/films/$id/ask", ['task' => 'voices'] + $ai)->assertSessionHasNoErrors();
+        $job = $this->work();
+        $this->assertSame('succeeded', $job->state, (string) $job->error);
+        $asked = json_decode(json_decode(file_get_contents("$this->root/asked-0"), true)[1], true)['message']['content'][0]['text'];
+        $this->assertStringContainsString('Library 2', $asked);
+        $this->assertStringContainsString('Give three voices from the list for \"narrator\"', json_encode(json_decode(json_decode(file_get_contents("$this->root/asked-1"), true)[1], true)['message']['content'][0]['text']));
+        $film = $this->shown($id);
+        $this->assertSame(['narrator' => 'Narrator', 'hero' => 'Lock'], $film['speakers']);
+        $this->assertSame(['Lib0000000Voice3', 'Lib0000000Voice2', 'Mine00000Voice1'], array_column($film['voice_suggestions']['hero'], 'voice_id'));
+        $this->assertArrayNotHasKey('owner_id', $film['voice_suggestions']['hero'][0]);
+        $this->assertSame('ID3-sample-bytes', $this->get("/v1/films/$id/voice-sample/hero/0")->assertOk()->assertHeader('Content-Type', 'audio/mpeg')->getContent());
+        $this->get("/v1/films/$id/voice-sample/ghost/0")->assertNotFound();
+
+        $this->post("/v1/films/$id/video", ['voice' => 'studio'])->assertSessionHasErrors('film');
+        $this->post("/v1/films/$id/voices", ['voices' => ['narrator' => 'Mine00000Voice1', 'hero' => 'Nope'], 'voice_model' => 'eleven_v3'])->assertSessionHasErrors('voices');
+        $this->post("/v1/films/$id/voices", ['voices' => ['narrator' => 'Mine00000Voice1', 'hero' => 'Lib0000000Voice3'], 'voice_model' => 'eleven_v3'])->assertSessionHasNoErrors();
+        $voices = $this->shown($id)['voices'];
+        $this->assertSame(['Mine00000Voice1', 'Added0000Voice1'], [$voices['narrator']['voice_id'], $voices['hero']['voice_id']]);
+        Http::assertSent(fn ($r) => str_contains($r->url(), '/voices/add/Owner00000000001/Lib0000000Voice3') && $r['new_name'] === 'Library 3');
+
+        // The video speaks each line in its speaker's voice.
+        DB::table('films')->where('id', $id)->update(['template' => 'animated_3d', 'approved' => $this->film()->version]);
+        $this->post("/v1/films/$id/video", ['voice' => 'elevenlabs'])->assertSessionHasNoErrors();
+        $speakers = json_decode(DB::table('film_jobs')->where('state', 'queued')->value('input'), true)['speakers'];
+        $this->assertSame(['Mine00000Voice1', 'Added0000Voice1', 'eleven_v3'], [$speakers['narrator']['voice_id'], $speakers['hero']['voice_id'], $speakers['hero']['model_id']]);
+        $this->post("/v1/films/$id/cancel");
+        DB::table('films')->where('id', $id)->update(['voices' => json_encode(['narrator' => $voices['narrator']])]);
+        $this->post("/v1/films/$id/video", ['voice' => 'elevenlabs'])->assertSessionHasErrors('voice');
+    }
+
+    public function test_progress_has_steps_a_rising_percentage_and_estimates(): void
+    {
+        $id = $this->create();
+        $job = (string) Str::uuid7();
+        DB::table('film_jobs')->insert(['id' => $job, 'film_id' => $id, 'kind' => 'draft', 'version' => 0, 'state' => 'running', 'input' => '{}', 'created_at' => now(), 'updated_at' => now()]);
+        $read = fn () => json_decode(DB::table('film_jobs')->where('id', $job)->value('progress'), true);
+        foreach ([40, 20, 60] as $s) {
+            Progress::record('scene:x:y', $s);
+        }
+        $this->assertSame(40, Progress::median('scene:x:y'));
+        $p = new Progress($job, ['Writing' => 60, 'Checking' => 10, 'Drawing' => 30]);
+        $p->step('Writing')->expect('scene:x:y', 99);
+        $this->assertSame(['since' => $read()['estimate']['since'], 'seconds' => 40, 'from' => 0, 'to' => 60], $read()['estimate']);
+        $tick = $p->writer(fn () => true, 10000, 'lines');
+        $tick('Thinking it through', ['chars' => 5000]);
+        $p->save(true);
+        $this->assertSame([1, 3, 'Thinking it through', 30.0, null], [$read()['index'], $read()['steps'], $read()['step'], (float) $read()['percent'], $read()['estimate']]);
+        $this->assertStringContainsString('lines written', $read()['detail']);
+        $p->step('Drawing')->count(3, 6, '3 of 6 stills');
+        $p->save(true);
+        $this->assertSame([3, 85.0, '3 of 6 stills'], [$read()['index'], (float) $read()['percent'], $read()['detail']]);
+        $p->step('Checking'); // going back never lowers the bar
+        $this->assertSame([3, 85.0], [$read()['index'], (float) $read()['percent']]);
+    }
+
+    public function test_a_scene_reply_is_checked_before_it_runs(): void
+    {
+        $ok = "```js\nimport * as THREE from 'three';\nimport { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';\nimport { ExplainerStage } from '/core/runtime/stage.js';\n"
+            .str_repeat("// padding\n", 20)."const st = new ExplainerStage({}); st.start((t) => {});\n```";
+        $this->assertStringStartsWith('import * as THREE', Explainer::code("Sure!\n$ok"));
+        foreach (['eval("1")', 'new Function("x")', 'import("/core/runtime/x.js")', 'new WebSocket("ws://x")', 'navigator.sendBeacon("/x")', 'localStorage.x = 1',
+            "import fs from 'node:fs'", "import x from '/core/runtime/../../etc/passwd.js'", "import x from 'https://cdn.example/x.js'"] as $bad) {
+            try {
+                Explainer::code(str_replace('// padding', $bad, $ok));
+                $this->fail("Accepted: $bad");
+            } catch (InvalidFilm) {
+                $this->addToAssertionCount(1);
+            }
+        }
+        $this->expectException(InvalidFilm::class);
+        Explainer::code('```js'."\nconsole.log(1);\n".str_repeat('// x', 100).'```');
+    }
+
     public function test_work_starts_by_itself_in_its_own_lane_and_says_so_when_it_cannot(): void
     {
         $id = $this->drafted();
@@ -368,7 +686,7 @@ class FilmTest extends TestCase
         $this->post("/v1/films/$id/video", ['voice' => 'elevenlabs', 'voice_model' => 'other'])->assertSessionHasErrors('voice_model');
         foreach ([[['voice' => 'elevenlabs', 'voice_model' => 'eleven_v4'], 'eleven_v4'], [['voice' => 'elevenlabs'], 'eleven_v3'], [['voice' => 'studio'], null]] as [$choice, $model]) {
             $this->post("/v1/films/$id/video", $choice)->assertSessionHasNoErrors();
-            $this->assertSame($model, $input()['narrator']['model_id'] ?? null);
+            $this->assertSame($model, $input()['speakers']['narrator']['model_id'] ?? null);
             $this->post("/v1/films/$id/cancel");
         }
     }

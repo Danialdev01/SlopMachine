@@ -9,6 +9,9 @@ import uvicorn
 
 import app as service
 
+# Films run the checked-out workers/film3d with this server's engine and kit.
+FILM_KITS = {"explainer": service.ENGINE, "3d": service.KIT}
+
 
 class Threads:
     """Same interface as ModalBackend, one thread per render."""
@@ -22,11 +25,12 @@ class Threads:
     def cancel(self, job): self.results.pop(job, None)
     def poll(self, job): return self.results[job]
 
-    def start(self, job):
+    def start(self, job, kind="render"):
         self.results[job] = None
 
         def work():
-            self.results[job] = service.run_worker(self.store / job, service.WORKER)
+            folder = self.store / job
+            self.results[job] = service.run_film(folder, service.PROJECT, FILM_KITS, node="node") if kind == "film" else service.run_worker(folder, service.WORKER)
 
         threading.Thread(target=work, daemon=True).start()
 

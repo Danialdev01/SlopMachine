@@ -122,6 +122,8 @@ test('the request check refuses words it does not know', () => {
     bad.shots[0].set = 'moon base';
     assert.throws(() => checkRequest(request(bad)), /not a known set/);
     assert.throws(() => checkRequest({...request(en), width: 1000}), /9:16|size/);
+    assert.deepEqual(checkRequest({...request(en), speakers: [0, 1, 2]}).speakers, [0, 1, 2]);
+    assert.throws(() => checkRequest({...request(en), speakers: [0, 9]}), /speakers/);
     assert.throws(() => checkRequest({...request(en), only: [99]}), /does not exist/);
     assert.throws(() => checkRequest({...request(en), mode: 'video', voice: [{shot: 0, file: '../x.mp3'}]}), /missing|wrong/);
 });

@@ -86,18 +86,112 @@ final class ElevenLabs
      * @param  list<array{text: string, direction: string}>  $lines
      * @return list<string> MP3 bytes
      */
-    public static function lines(object $brand, array $narrator, string $language, array $lines, string $job, callable $active): array
+    /**
+     * One take per line. A line may name its own voice in "narrator"; otherwise $narrator speaks it.
+     *
+     * @param  ?callable(int): void  $done  hears how many lines are ready
+     */
+    public static function lines(object $brand, ?array $narrator, string $language, array $lines, string $job, callable $active, ?callable $done = null): array
     {
-        $directed = in_array($narrator['model_id'], ['eleven_v4', 'eleven_v3'], true);
         $takes = [];
         foreach ($lines as $line) {
             if (! $active()) {
                 throw new ServiceFailed('cancelled', 'Cancelled.');
             }
-            $takes[] = self::take($brand, $narrator, $language, $directed && $line['direction'] !== '' ? "[{$line['direction']}] {$line['text']}" : $line['text'], $job);
+            $voice = ($line['narrator'] ?? null) ?: $narrator;
+            $directed = in_array($voice['model_id'], ['eleven_v4', 'eleven_v3'], true);
+            $takes[] = self::take($brand, $voice, $language, $directed && $line['direction'] !== '' ? "[{$line['direction']}] {$line['text']}" : $line['text'], $job);
+            $done && $done(count($takes));
         }
 
         return $takes;
+    }
+
+    /** Hosts ElevenLabs serves voice samples from. */
+    private const SAMPLE_HOSTS = '~^(?:storage\.googleapis\.com|(?:[a-z0-9-]+\.){1,3}elevenlabs\.io)$~D';
+
+    /**
+     * Voices that could speak this film: the owner's own voices and public library voices for the
+     * language. Reading the lists uses no credits. Kept for ten minutes.
+     *
+     * @return list<array{voice_id: string, name: string, labels: string, description: string, preview: string, source: string, owner_id: ?string}>
+     */
+    public static function candidates(object $brand, string $language): array
+    {
+        $connection = Services::guard($brand, 'elevenlabs');
+
+        return Cache::remember("voice-candidates:{$brand->id}:$language:".hash('sha256', (string) $connection->id.$connection->updated_at), 600, function () use ($connection, $language) {
+            $row = fn (array $v, string $source) => [
+                'voice_id' => (string) ($v['voice_id'] ?? ''), 'name' => mb_substr((string) ($v['name'] ?? ''), 0, 60),
+                'labels' => mb_substr(implode(', ', array_filter(array_map(fn ($x) => is_string($x) ? str_replace('_', ' ', $x) : null,
+                    $source === 'account' ? array_values((array) ($v['labels'] ?? [])) : [$v['gender'] ?? null, $v['age'] ?? null, $v['accent'] ?? null, $v['descriptive'] ?? null, $v['use_case'] ?? null, $v['language'] ?? null]))), 0, 160),
+                'description' => mb_substr(preg_replace('/\s+/u', ' ', (string) ($v['description'] ?? '')), 0, 240),
+                'preview' => (string) ($v['preview_url'] ?? ''), 'source' => $source, 'owner_id' => $source === 'library' ? (string) ($v['public_owner_id'] ?? '') : null,
+            ];
+            try {
+                $mine = self::http($connection)->get('https://api.elevenlabs.io/v2/voices', ['page_size' => 100]);
+                $library = self::http($connection)->get(self::API.'/shared-voices', ['page_size' => 40, 'language' => $language, 'sort' => 'trending']);
+            } catch (ConnectionException) {
+                throw new ServiceFailed('elevenlabs_unreachable', 'ElevenLabs did not answer. Try again shortly.');
+            }
+            foreach ([$mine, $library] as $response) {
+                if (! $response->successful()) {
+                    throw self::refused($response->status());
+                }
+            }
+            $list = [...array_map(fn ($v) => $row($v, 'account'), (array) $mine->json('voices')), ...array_map(fn ($v) => $row($v, 'library'), (array) $library->json('voices'))];
+            $seen = [];
+
+            return array_values(array_filter($list, function ($v) use (&$seen) {
+                $ok = preg_match('/^[A-Za-z0-9]{10,64}$/D', $v['voice_id']) && ! isset($seen[$v['voice_id']]) && ($v['source'] === 'account' || preg_match('/^[A-Za-z0-9]{10,100}$/D', (string) $v['owner_id']));
+
+                return $ok && ($seen[$v['voice_id']] = true);
+            }));
+        });
+    }
+
+    /** Add a library voice to the owner's account so it can speak. Returns the account's voice id. */
+    public static function adopt(object $brand, string $owner, string $voice, string $name): string
+    {
+        $connection = Services::guard($brand, 'elevenlabs');
+        if (! preg_match('/^[A-Za-z0-9]{10,100}$/D', $owner) || ! preg_match('/^[A-Za-z0-9]{10,64}$/D', $voice)) {
+            throw new ServiceFailed('elevenlabs_voice', 'This library voice cannot be added.');
+        }
+        try {
+            $response = self::http($connection)->post(self::API."/voices/add/$owner/$voice", ['new_name' => mb_substr($name, 0, 60) ?: 'Studio voice']);
+        } catch (ConnectionException) {
+            throw new ServiceFailed('elevenlabs_unreachable', 'ElevenLabs did not answer. Try again shortly.');
+        }
+        if (! $response->successful()) {
+            $detail = strtolower(json_encode($response->json('detail')) ?: '');
+            throw str_contains($detail, 'limit') || str_contains($detail, 'slot')
+                ? new ServiceFailed('elevenlabs_slots', 'Your ElevenLabs plan has no free voice slots. Remove a voice in ElevenLabs, or choose one already in your account.')
+                : self::refused($response->status());
+        }
+        $id = (string) $response->json('voice_id');
+        if (! preg_match('/^[A-Za-z0-9]{10,64}$/D', $id)) {
+            throw new ServiceFailed('elevenlabs_voice', 'ElevenLabs did not return the added voice.');
+        }
+
+        return $id;
+    }
+
+    /** A voice sample, fetched by the server so the browser never contacts ElevenLabs. */
+    public static function sample(string $url): string
+    {
+        $parts = parse_url($url);
+        if (($parts['scheme'] ?? '') !== 'https' || ! preg_match(self::SAMPLE_HOSTS, (string) ($parts['host'] ?? '')) || isset($parts['user']) || isset($parts['port'])) {
+            throw new ServiceFailed('elevenlabs_sample', 'This sample cannot be played.');
+        }
+
+        return Cache::remember('voice-sample:'.hash('sha256', $url), 3600, function () use ($url) {
+            $response = Http::withoutRedirecting()->connectTimeout(10)->timeout(30)->get($url);
+            if (! $response->successful() || strlen($response->body()) > 4 << 20) {
+                throw new ServiceFailed('elevenlabs_sample', 'The sample could not be loaded.');
+            }
+
+            return $response->body();
+        });
     }
 
     private static function key(array $narrator, string $language, string $text): string

@@ -1,9 +1,9 @@
-import { ArrowRight, ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react'
-import { useState } from 'react'
-import { Modal } from '../../DraftForm'
-import { AskAi, VoicePicker } from './Ai'
-import { Problem, Progress } from './parts'
-import { active, type StepProps } from './types'
+import { ArrowRight, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
+import { useState } from "react";
+import { Modal } from "../../DraftForm";
+import { AskAi, VoiceSummary } from "./Ai";
+import { Problem, Progress } from "./parts";
+import { active, type StepProps } from "./types";
 
 /** Step 3: one still per shot. Approving them starts the video. */
 export function Preview({
@@ -16,16 +16,16 @@ export function Preview({
     ask,
     narration,
 }: StepProps) {
-    const [open, setOpen] = useState<number>()
-    const shots = film.plan?.shots ?? []
-    const frame = (i: number) => film.previews.find((p) => p.shot === i)?.url
-    const job = film.job
-    const working = active(job)
-    const locked = busy || working
-    const missing = shots.length - film.previews.length
-    const done = film.approved !== null && film.approved === film.version
-    const failed = job?.kind === 'preview' && job.state === 'failed'
-    const draw = (shots?: number[]) => act('preview', shots ? { shots } : {})
+    const [open, setOpen] = useState<number>();
+    const shots = film.plan?.shots ?? [];
+    const frame = (i: number) => film.previews.find((p) => p.shot === i)?.url;
+    const job = film.job;
+    const working = active(job);
+    const locked = busy || working;
+    const missing = shots.length - film.previews.length;
+    const done = film.approved !== null && film.approved === film.version;
+    const failed = job?.kind === "preview" && job.state === "failed";
+    const draw = (shots?: number[]) => act("preview", shots ? { shots } : {});
     const update = (
         <button
             type="button"
@@ -33,28 +33,28 @@ export function Preview({
             disabled={locked}
             onClick={() => draw()}
         >
-            {failed ? 'Try again' : 'Update the preview'}
+            {failed ? "Try again" : "Update the preview"}
         </button>
-    )
+    );
     return (
         <div className="create-preview">
-            {working && job!.kind === 'preview' && (
+            {working && job!.kind === "preview" && (
                 <Progress
                     job={job!}
                     title="Drawing the preview"
                     note="One still for each shot. You can leave this page."
-                    cancel={() => act('cancel')}
+                    cancel={() => act("cancel")}
                     busy={busy}
                 />
             )}
-            {working && job!.kind === 'video' && (
+            {working && job!.kind === "video" && (
                 <p className="create-note">
                     The video is being made from this preview.
                 </p>
             )}
             {failed && (
                 <Problem action={update}>
-                    {job.error ?? 'The preview failed.'}
+                    {job.error ?? "The preview failed."}
                 </Problem>
             )}
             {!working &&
@@ -65,7 +65,7 @@ export function Preview({
                         <p>
                             {missing > 0
                                 ? `${missing} of ${shots.length} shots still need a still.`
-                                : 'The draft changed after these stills were drawn.'}
+                                : "The draft changed after these stills were drawn."}
                         </p>
                         {update}
                     </div>
@@ -107,7 +107,7 @@ export function Preview({
                                 </button>
                             ) : (
                                 <div className="create-frame">
-                                    {working ? 'Waiting' : 'Not drawn'}
+                                    {working ? "Waiting" : "Not drawn"}
                                 </div>
                             )}
                             <div className="create-frame-name">
@@ -180,25 +180,21 @@ export function Preview({
                 />
             )}
             {film.previews.length > 0 && (
-                <VoicePicker
-                    data={data}
-                    narration={narration}
-                    disabled={locked}
-                />
+                <VoiceSummary {...{ data, film, narration, go }} />
             )}
             {film.previews.length > 0 && (
                 <div className="create-bar">
                     <p data-hint>
                         {film.preview_stale
-                            ? 'Update the preview before you approve it.'
+                            ? "Update the preview before you approve it."
                             : done
-                              ? 'You approved this preview.'
-                              : 'Happy with every shot?'}
+                              ? "You approved this preview."
+                              : "Happy with every shot?"}
                     </p>
                     <button
                         type="button"
                         className="create-button"
-                        onClick={() => go('draft')}
+                        onClick={() => go("draft")}
                     >
                         Edit the draft
                     </button>
@@ -206,7 +202,7 @@ export function Preview({
                         <button
                             type="button"
                             className="primary"
-                            onClick={() => go('generate')}
+                            onClick={() => go("generate")}
                         >
                             Go to the video
                             <ArrowRight size={17} aria-hidden="true" />
@@ -218,13 +214,13 @@ export function Preview({
                             disabled={locked || film.preview_stale}
                             onClick={() =>
                                 act(
-                                    'approve',
+                                    "approve",
                                     {
                                         version: film.version,
                                         voice: narration.voice,
                                         voice_model: narration.model,
                                     },
-                                    () => go('generate'),
+                                    () => go("generate"),
                                 )
                             }
                         >
@@ -235,5 +231,5 @@ export function Preview({
                 </div>
             )}
         </div>
-    )
+    );
 }

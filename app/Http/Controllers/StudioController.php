@@ -205,7 +205,9 @@ class StudioController extends Controller
                 'secret.regex' => 'Paste the token printed by claude setup-token. It starts with sk-ant-oat.',
                 'settings.voice_id.regex' => 'Paste the voice ID from ElevenLabs, not the voice name.',
                 'settings.endpoint.regex' => 'Use the https://….modal.run address printed by modal deploy, with no path.',
-                'settings.token_id.regex' => 'Use a Modal proxy token ID. It starts with wk-.',
+                'settings.token_id.regex' => str_starts_with((string) ($input['settings']['token_id'] ?? ''), 'ak-')
+                    ? 'This is a Modal API token (ak-), which controls your whole Modal account. Create a proxy auth token instead: Modal → Settings → Proxy Auth Tokens. Its ID starts with wk-.'
+                    : 'Use a Modal proxy auth token ID (Modal → Settings → Proxy Auth Tokens). It starts with wk-.',
             ])->validate();
 
             DB::transaction(function () use ($request, $data, $service) {

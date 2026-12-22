@@ -50,6 +50,9 @@ Route::middleware(['auth', 'auth.session', EnsureActiveOwner::class])->group(fun
             Route::post('/{film}/preview', 'preview');
             Route::post('/{film}/approve', 'approve');
             Route::post('/{film}/video', 'video');
+            Route::post('/{film}/designs', 'designs');
+            Route::post('/{film}/voices', 'voices')->middleware('throttle:20,1');
+            Route::get('/{film}/voice-sample/{speaker}/{n}', 'sample')->where(['speaker' => '[a-z0-9_]{1,20}', 'n' => '[0-2]'])->middleware('throttle:60,1');
             Route::post('/{film}/cancel', 'cancel');
             Route::delete('/{film}', 'remove');
             Route::get('/{film}/status', 'status');

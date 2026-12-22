@@ -105,6 +105,8 @@ class ExternalServicesTest extends TestCase
         foreach ([
             ['modal', ['settings' => ['endpoint' => 'https://modal.run.evil.example', 'token_id' => 'wk-public-id']], 'settings.endpoint'],
             ['modal', ['settings' => ['endpoint' => 'http://studio.modal.run', 'token_id' => 'wk-public-id']], 'settings.endpoint'],
+            ['modal', ['settings' => ['endpoint' => 'https://a.b.c.modal.run', 'token_id' => 'wk-public-id']], 'settings.endpoint'],
+            ['modal', ['settings' => ['endpoint' => 'https://studio.us-east.modal.run/renders', 'token_id' => 'wk-public-id']], 'settings.endpoint'],
             ['modal', ['settings' => ['endpoint' => self::ENDPOINT.'/path', 'token_id' => 'wk-public-id']], 'settings.endpoint'],
             ['modal', ['settings' => ['endpoint' => self::ENDPOINT, 'token_id' => 'ak-wrong-kind']], 'settings.token_id'],
             ['elevenlabs', ['settings' => ['voice_id' => '../user', 'model_id' => 'eleven_v4']], 'settings.voice_id'],
@@ -113,6 +115,8 @@ class ExternalServicesTest extends TestCase
         ] as [$platform, $data, $error]) {
             $this->postJson('/studio-connections', ['brand_id' => $this->brand->id, 'platform' => $platform, 'label' => 'Main', 'secret' => 'key', ...$data])->assertJsonValidationErrors($error);
         }
+        $this->postJson('/studio-connections', ['brand_id' => $this->brand->id, 'platform' => 'modal', 'label' => 'Main', 'secret' => 'as-x',
+            'settings' => ['endpoint' => self::ENDPOINT, 'token_id' => 'ak-wrong-kind']])->assertJsonPath('errors', fn ($e) => str_contains($e['settings.token_id'][0], 'Proxy Auth Tokens'));
     }
 
     public function test_checking_a_connection_reports_the_plan_or_renderer_without_spending(): void

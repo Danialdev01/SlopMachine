@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Services\External\ElevenLabs;
 use App\Services\External\Services;
+use App\Services\Films\Explainer;
 use App\Services\Films\FilmContract;
 use App\Services\Films\FilmPrompt;
 use App\Services\Films\FilmRevision;
@@ -11,11 +12,15 @@ use App\Services\Films\Films;
 use App\Services\Films\FilmWorker;
 use App\Services\Films\InvalidFilm;
 use App\Services\Films\SkillKit;
+use App\Services\Films\Styles;
 use App\Services\Films\Writers;
 use App\Services\Studio;
+use App\Support\ServiceFailed;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -34,7 +39,7 @@ final class FilmController extends StudioController
                 'links' => 'sometimes|array|max:'.Films::LIMITS['links'], 'links.*' => ['string', 'max:500', 'url:http,https'],
                 'images' => 'sometimes|array|max:'.Films::LIMITS['images'], 'images.*' => 'file|mimes:jpg,jpeg,png,webp|max:'.Films::LIMITS['image_mb'] * 1024,
                 'keep' => 'sometimes|array|max:'.Films::LIMITS['images'], 'keep.*' => 'uuid',
-                'writer' => 'required|string|max:64', 'model' => 'nullable|string|max:100',
+                'writer' => 'required|string|max:64', 'model' => 'nullable|string|max:100', 'style' => ['nullable', 'string', Rule::in(Styles::ids())],
             ], ['links.*.url' => 'Use a full web address that starts with https://.']);
             $model = $this->model($brand, $data['writer'], $data['model'] ?? null);
             $id = Films::save($brand, $row, ['links' => array_values(array_unique($data['links'] ?? [])), 'model' => $model] + $data, $request->file('images', []), $data['keep'] ?? []);
@@ -63,7 +68,8 @@ final class FilmController extends StudioController
     public function ask(Request $request, string $film): RedirectResponse
     {
         $data = $request->validate(['task' => ['required', Rule::in(array_keys(FilmRevision::TASKS))], 'wish' => 'nullable|string|max:2000',
-            'shots' => 'sometimes|array|max:40', 'shots.*' => 'integer|min:0|max:39', 'writer' => 'required|string|max:64', 'model' => 'nullable|string|max:100']);
+            'shots' => 'sometimes|array|max:40', 'shots.*' => 'integer|min:0|max:39', 'writer' => 'required|string|max:64', 'model' => 'nullable|string|max:100',
+            'target' => 'sometimes|nullable|array:kind,id', 'target.kind' => 'required_with:target|in:cast,object,set', 'target.id' => 'required_with:target|string|max:80']);
 
         return $this->act($request, $film, 'ask', function ($brand, $row) use ($data) {
             if ($data['writer'] === Writers::MANUAL) {
@@ -75,9 +81,16 @@ final class FilmController extends StudioController
             if (in_array($data['task'], ['script', 'look'], true) && blank($data['wish'] ?? null)) {
                 throw ValidationException::withMessages(['wish' => 'Say what should change.']);
             }
+            if ($data['task'] === 'voices' && ($reason = Services::blocked($brand, 'elevenlabs'))) {
+                throw ValidationException::withMessages(['voice' => $reason]);
+            }
+            $target = $data['target'] ?? null;
+            if ($target && ($data['task'] !== 'look' || ! in_array($target['id'], array_column(Films::sheet(json_decode($row->plan, true)), 'id'), true))) {
+                throw ValidationException::withMessages(['target' => 'Choose a character, set or object of this film.']);
+            }
             $row = Films::writer($brand, $row, $data['writer'], $this->model($brand, $data['writer'], $data['model'] ?? null));
-            Films::start($brand, $row, 'ask', ['task' => $data['task'], 'wish' => trim($data['wish'] ?? ''), 'shots' => array_map('intval', $data['shots'] ?? [])]
-                + ($data['task'] === 'idea' ? ['before' => ['title' => $row->title, 'description' => $row->description]] : []));
+            Films::start($brand, $row, 'ask', ['task' => $data['task'], 'wish' => trim($data['wish'] ?? ''), 'shots' => array_map('intval', $data['shots'] ?? [])] + ($target ? ['target' => $target] : [])
+                + ($data['task'] === 'idea' ? ['before' => ['title' => $row->title, 'description' => $row->description, 'style' => $row->style]] : []));
         });
     }
 
@@ -120,7 +133,10 @@ final class FilmController extends StudioController
     {
         $data = $request->validate(['reply' => 'required|string|max:'.FilmContract::MAX_BYTES]);
 
-        return $this->act($request, $film, 'import', fn ($brand, $row) => Films::plan($brand, $row, json_decode(FilmWorker::planned($row, $this->checked(fn () => FilmContract::parse($data['reply']), 'reply'))['plan'], true), (int) $row->version));
+        return $this->act($request, $film, 'import', function ($brand, $row) use ($data) {
+            [$plan, $style] = $this->checked(fn () => FilmWorker::read($row, $data['reply']), 'reply');
+            Films::plan($brand, $row, json_decode(FilmWorker::planned($row, $plan)['plan'], true), (int) $row->version, $style);
+        });
     }
 
     public function plan(Request $request, string $film): RedirectResponse
@@ -141,9 +157,14 @@ final class FilmController extends StudioController
 
     public function template(Request $request, string $film): RedirectResponse
     {
-        $data = $request->validate(['template' => ['required', Rule::in([SkillKit::ID])]]);
+        $data = $request->validate(['template' => ['required', Rule::in([SkillKit::ID, Explainer::ID])]]);
 
-        return $this->act($request, $film, 'template', fn ($brand, $row) => Films::choose($brand, $row, $data['template']));
+        return $this->act($request, $film, 'template', function ($brand, $row) use ($data) {
+            if ($data['template'] === Explainer::ID && ($reason = Explainer::reason($row))) {
+                throw ValidationException::withMessages(['template' => $reason]);
+            }
+            Films::choose($brand, $row, $data['template']);
+        });
     }
 
     public function preview(Request $request, string $film): RedirectResponse
@@ -184,6 +205,66 @@ final class FilmController extends StudioController
         });
     }
 
+    /** Draw one picture per character, set and object. */
+    public function designs(Request $request, string $film): RedirectResponse
+    {
+        return $this->act($request, $film, 'designs', function ($brand, $row) {
+            $this->drawable($row);
+            Films::start($brand, $row, 'designs');
+        });
+    }
+
+    /** Keep the voice the owner confirmed for each speaker. Library voices are added to their ElevenLabs account now. */
+    public function voices(Request $request, string $film): RedirectResponse
+    {
+        $data = $request->validate(['voices' => 'required|array|max:5', 'voices.*' => 'required|string|max:64', 'voice_model' => ['required', 'string', Rule::in(array_keys(ElevenLabs::MODELS))]]);
+
+        return $this->act($request, $film, 'voices', function ($brand, $row) use ($data) {
+            if ($reason = Services::blocked($brand, 'elevenlabs')) {
+                throw ValidationException::withMessages(['voice' => $reason]);
+            }
+            $speakers = FilmContract::speakers(json_decode((string) $row->plan, true) ?: []);
+            $offered = json_decode((string) $row->voice_suggestions, true) ?: [];
+            $saved = json_decode((string) $row->voices, true) ?: [];
+            foreach ($data['voices'] as $speaker => $id) {
+                if (! isset($speakers[$speaker])) {
+                    throw ValidationException::withMessages(['voices' => "\"$speaker\" does not speak in this film."]);
+                }
+                if (($saved[$speaker]['voice_id'] ?? null) === $id || ($saved[$speaker]['from'] ?? null) === $id) {
+                    $saved[$speaker]['model_id'] = $data['voice_model'];
+
+                    continue;
+                }
+                $pick = current(array_filter($offered[$speaker] ?? [], fn ($v) => $v['voice_id'] === $id)) ?: throw ValidationException::withMessages(['voices' => 'Choose one of the suggested voices.']);
+                $voice = $pick['source'] === 'library' ? $this->service(fn () => ElevenLabs::adopt($brand, $pick['owner_id'], $id, $pick['name'])) : $id;
+                $saved[$speaker] = ['voice_id' => $voice, 'from' => $id, 'name' => $pick['name'], 'model_id' => $data['voice_model'], 'source' => $pick['source']];
+            }
+            DB::table('films')->where('id', $row->id)->update(['voices' => json_encode(array_intersect_key($saved, $speakers), JSON_THROW_ON_ERROR), 'updated_at' => now()]);
+        });
+    }
+
+    /** Play a suggested voice's sample through the studio. */
+    public function sample(Request $request, string $film, string $speaker, int $n): Response
+    {
+        $row = Films::find(Studio::current($request), $film);
+        $pick = (json_decode((string) $row->voice_suggestions, true) ?: [])[$speaker][$n] ?? abort(404);
+        abort_if(($pick['preview'] ?? '') === '', 404);
+
+        $audio = $this->service(fn () => ElevenLabs::sample($pick['preview']));
+
+        return response($audio, 200, ['Content-Type' => str_starts_with($audio, 'RIFF') ? 'audio/wav' : 'audio/mpeg', 'Cache-Control' => 'private, max-age=3600', 'X-Content-Type-Options' => 'nosniff']);
+    }
+
+    /** A service failure as a form error. */
+    private function service(callable $call): mixed
+    {
+        try {
+            return $call();
+        } catch (ServiceFailed $e) {
+            throw ValidationException::withMessages(['voices' => $e->getMessage()]);
+        }
+    }
+
     private static function voice(): array
     {
         return ['voice' => 'sometimes|in:studio,elevenlabs', 'voice_model' => ['nullable', 'string', Rule::in(array_keys(ElevenLabs::MODELS))]];
@@ -197,7 +278,20 @@ final class FilmController extends StudioController
         if ($voice === 'elevenlabs' && $reason) {
             throw ValidationException::withMessages(['voice' => $reason]);
         }
-        Films::start($brand, $row, 'video', $voice === 'studio' ? [] : ['narrator' => array_filter(['model_id' => $data['voice_model'] ?? null]) + ElevenLabs::narrator($brand)]);
+        if ($voice === 'studio') {
+            Films::start($brand, $row, 'video');
+
+            return;
+        }
+        $saved = json_decode((string) $row->voices, true) ?: [];
+        $speakers = [];
+        foreach (FilmContract::speakers(json_decode($row->plan, true)) as $id => $name) {
+            $model = ['model_id' => $data['voice_model'] ?? $saved[$id]['model_id'] ?? null];
+            $speakers[$id] = isset($saved[$id]) ? array_filter($model) + ['provider' => 'elevenlabs', 'voice_id' => $saved[$id]['voice_id'], 'model_id' => $saved[$id]['model_id']]
+                // A film without chosen voices: the narrator speaks with the voice saved in AI providers.
+                : ($id === 'narrator' ? array_filter($model) + ElevenLabs::narrator($brand) : throw ValidationException::withMessages(['voice' => "Choose a voice for $name in Voices first."]));
+        }
+        Films::start($brand, $row, 'video', ['speakers' => $speakers]);
     }
 
     private function drawable(object $row): void
@@ -205,6 +299,7 @@ final class FilmController extends StudioController
         $reason = match (true) {
             $row->plan === null => 'Write the draft first.',
             $row->template === null => 'Choose a template first.',
+            $row->template === Explainer::ID => Explainer::reason($row),
             default => SkillKit::reason(),
         };
         if ($reason) {

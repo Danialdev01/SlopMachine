@@ -68,7 +68,7 @@ final class FilmContract
 
                 continue;
             }
-            $cast[$id] = ['id' => $id, 'name' => self::text($c['name'] ?? '', 60), 'role' => self::text($c['role'] ?? '', 120),
+            $cast[$id] = ['id' => $id, 'name' => self::text($c['name'] ?? '', 60), 'role' => self::text($c['role'] ?? '', 120), 'description' => self::text($c['description'] ?? '', 300),
                 'outfit' => self::word($c, 'outfit', 'plain'), 'coat' => self::color($c['coat'] ?? null, '#26304A'), 'trousers' => self::color($c['trousers'] ?? null, '#2E3440'),
                 'accent' => self::color($c['accent'] ?? null, '#C9A23A'), 'hat' => self::word($c, 'hat', 'none'), 'hat_color' => self::color($c['hat_color'] ?? null, '#1A2036'),
                 'head' => self::word($c, 'head', 'bean'), 'build' => self::word($c, 'build', 'bean'), 'facial_hair' => self::word($c, 'facial_hair', 'none'),
@@ -109,6 +109,15 @@ final class FilmContract
             }
             $shots[] = $this->shot($s, $n + 1, $cast, $objects);
         }
+        // One note per place and time the shots use: what the set looks like, for the designs and the scene.
+        $sets = [];
+        foreach ($this->rows($d['sets'] ?? null, 24) as $row) {
+            $key = self::word($row, 'set', 'village').':'.self::word($row, 'time', 'day').':'.self::word($row, 'light', 'sun');
+            $note = self::text($row['description'] ?? '', 300);
+            if ($note !== '' && in_array($key, array_map(fn ($s) => self::setKey($s), $shots), true)) {
+                $sets[$key] = ['set' => $row['set'], 'time' => $row['time'], 'light' => $row['light'], 'description' => $note];
+            }
+        }
         if (count($shots) < 6) {
             $this->problems[] = 'Use at least 6 shots.';
         }
@@ -125,7 +134,22 @@ final class FilmContract
                 'invented' => self::list($idea['invented'] ?? null, 8, 300), 'unverified' => self::list($idea['unverified'] ?? null, 8, 300)],
             'hooks' => $hooks, 'hook' => $hook, 'caption' => self::text($d['caption'] ?? '', 1500, true),
             'hashtags' => array_values(array_unique(array_filter(array_map(fn ($t) => ($t = preg_replace('/[^\pL\pN_]/u', '', $t)) === '' ? '' : '#'.$t, self::list($d['hashtags'] ?? null, 8, 60))))),
-            'cast' => array_values($cast), 'objects' => array_values($objects), 'shots' => $shots];
+            'cast' => array_values($cast), 'objects' => array_values($objects), 'sets' => array_values($sets), 'shots' => $shots];
+    }
+
+    /** The set group a shot belongs to: place, time and light. */
+    public static function setKey(array $shot): string
+    {
+        return "{$shot['set']}:{$shot['time']}:{$shot['light']}";
+    }
+
+    /** Who says each line: "narrator" or a cast id. */
+    public static function speakers(array $plan): array
+    {
+        $names = ['narrator' => 'Narrator'] + array_column(array_map(fn ($c) => ['id' => $c['id'], 'name' => $c['name'] ?: $c['id']], $plan['cast'] ?? []), 'name', 'id');
+        $used = array_unique(array_map(fn ($s) => $s['speaker'] ?? 'narrator', $plan['shots'] ?? []));
+
+        return array_intersect_key($names, array_flip($used));
     }
 
     private function shot(array $s, int $n, array $cast, array $objects): array
@@ -158,7 +182,9 @@ final class FilmContract
         }
         $focus = self::id($camera['focus'] ?? '');
 
-        return ['beat' => self::text($s['beat'] ?? '', 40) ?: "Shot $n", 'line' => $line, 'direction' => str_replace(['[', ']'], '', self::text($s['direction'] ?? '', 80)),
+        $speaker = is_string($s['speaker'] ?? null) && isset($cast[$s['speaker']]) ? $s['speaker'] : 'narrator';
+
+        return ['beat' => self::text($s['beat'] ?? '', 40) ?: "Shot $n", 'speaker' => $speaker, 'line' => $line, 'direction' => str_replace(['[', ']'], '', self::text($s['direction'] ?? '', 80)),
             'visual' => self::text($s['visual'] ?? '', 300), 'set' => self::word($s, 'set', 'village'), 'time' => self::word($s, 'time', 'day'), 'light' => self::word($s, 'light', 'sun'),
             'camera' => ['framing' => self::word($camera, 'framing', 'medium'), 'move' => self::word($camera, 'move', 'push_in'),
                 'focus' => isset($actors[$focus]) || in_array($focus, array_column($props, 'kind'), true) ? $focus : (array_key_first($actors) ?? 'scene')],

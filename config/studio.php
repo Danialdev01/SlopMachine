@@ -82,6 +82,8 @@ return [
         'enabled' => (bool) env('ELEVENLABS_ENABLED', false),
         // Stops new narration at this many characters a month, below the plan's own limit.
         'monthly_characters' => (int) env('ELEVENLABS_MONTHLY_CHARACTERS', 100000),
+        // Lines of one video recorded at the same time. Keep it within your plan's concurrency limit.
+        'concurrency' => max(1, (int) env('ELEVENLABS_CONCURRENCY', 3)),
     ],
 
     // Cloud CPU rendering through workers/modal/app.py. Uses the address and token saved in AI providers.

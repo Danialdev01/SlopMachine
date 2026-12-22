@@ -22,7 +22,9 @@ window.setup = async input => {
     root = createRoot(canvas);
     await root.configure({
         frameloop: 'never', dpr: 1, shadows: true, size: {width: input.size[0], height: input.size[1], top: 0, left: 0},
-        gl: p => new THREE.WebGLRenderer({...p, antialias: false, preserveDrawingBuffer: true, powerPreference: 'high-performance'}),
+        // The kit's light pass draws into a 4x multisampled target, so edges are smoothed there. Without that
+        // pass (film.skip "post") the canvas itself is multisampled.
+        gl: p => new THREE.WebGLRenderer({...p, antialias: (input.skip ?? []).includes('post'), preserveDrawingBuffer: true, powerPreference: 'high-performance'}),
         camera: {fov: 40, position: [0, 2, 6]},
     });
     return canvas.getContext('webgl2')?.getParameter(0x1F01) ?? 'no webgl2';

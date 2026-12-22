@@ -71,9 +71,9 @@ try {
             String.raw`
 $asked = stream_get_contents(STDIN);
 $reply = match (true) {
-    str_contains($asked, 'Improve the idea') => ['title'=>'Bread that bakes itself','description'=>'Why a loaf keeps cooking after the oven.'],
+    str_contains($asked, 'Improve the idea') => ['title'=>'Bread that bakes itself','description'=>'Why a loaf keeps cooking after the oven.','style'=>'stick-qa-history'],
     str_contains($asked, 'Change only the pictures') => ['shots'=>[['shot'=>1,'camera'=>['move'=>'orbit']]]],
-    str_contains($asked, 'Direct the narrator') => ['shots'=>[['shot'=>1,'direction'=>'hushed and curious']]],
+    str_contains($asked, 'Direct the speakers') => ['shots'=>[['shot'=>1,'direction'=>'hushed and curious']]],
     str_contains($asked, 'Write the post text') => ['title'=>'Fresh title','titles'=>['A','B','C'],'caption'=>'Fresh caption?','hashtags'=>['bread']],
     default => ['title'=>str_contains($asked, 'Make one change') ? 'Changed by AI' : 'Scripted by AI'] + json_decode(file_get_contents(__DIR__.'/plan.json'), true),
 };
@@ -178,7 +178,16 @@ DB::table('brands')->insert([...$brand,'id'=>(string) Illuminate\Support\Str::uu
             }
             await new Promise((done) => setTimeout(done, 200));
         }
-        assert.fail("The work never started or never ended");
+        assert.fail(
+            "The work never started or never ended: " +
+                (await page.evaluate(() =>
+                    [...document.querySelectorAll('[role=alert],[role=status],.create-error')].map((e) => e.innerText).join(" | "),
+                )) +
+                " ",
+                php(
+                    "echo json_encode(DB::table('film_jobs')->orderByDesc('id')->first(['id','kind','state','error','progress']));",
+                ),
+        );
     };
     const shot = async (name) => {
         if (!process.env.SHOT_DIR) return;
@@ -253,6 +262,19 @@ echo $id;`).toString();
         await page.$eval("[name=model]", (e) => e.value),
         "claude-haiku-5-5",
     );
+    // Video style: browse, search and choose one, then go back to Auto so the AI picks.
+    await button("Browse styles");
+    await visible("dialog.create-style-dialog[open]");
+    await page.type("dialog [type=search]", "chalkboard");
+    await page.waitForFunction(
+        () => document.querySelectorAll(".create-style-grid li").length === 1,
+    );
+    await shot("styles");
+    await click(".create-style-grid li button");
+    await page.waitForFunction(() => !document.querySelector("dialog[open]"));
+    await has("Hand-Drawn Chalkboard History");
+    await button("Use Auto");
+    await has("The AI picks a style when you press Improve with AI");
     await button("Improve with AI");
     await finish();
     await page.waitForFunction(
@@ -260,12 +282,15 @@ echo $id;`).toString();
             document.querySelector("[name=title]")?.value ===
             "Bread that bakes itself",
     );
+    await has("Stick-Figure History Q&A");
+    await has("Picked by AI");
     await shot("idea");
     await button("Put mine back");
     assert.equal(
         await page.$eval("[name=title]", (e) => e.value),
         "The bakery",
     );
+    await has("The AI picks a style when you press Improve with AI");
     await button("Research and write the draft");
     await finish();
     await has("Choose the opening");
@@ -305,6 +330,19 @@ echo $id;`).toString();
             .toString()
             .includes("Look closer."),
     );
+    await button("Next: Cast and sets");
+    await has("Draw the designs");
+    await button("Draw the designs");
+    await finish();
+    await page.waitForFunction(
+        () => document.querySelector(".create-cast img")?.naturalWidth > 0,
+    );
+    await fit(390);
+    await fit(1440);
+    await shot("cast");
+    await button("Next: Voices");
+    await has("Choose ElevenLabs");
+    await shot("voices");
     await button("Draw the preview");
     await finish();
     await visible(".create-frame");
@@ -349,11 +387,14 @@ echo $id;`).toString();
     );
     await shot("publish");
     await click(".create-steps li:nth-child(4) button");
-    await wish("voice", "Start hushed", "Direct the voice");
-    await has("Ready to make the video");
+    await has("The video is ready");
     await shot("generate");
+    await button("Change voices");
+    await wish("voice", "Start hushed", "Direct the voice");
+    await has("Choose ElevenLabs");
     await button("Undo");
-    await has("Ready to make the video");
+    await click(".create-steps li:nth-child(4) button");
+    await has("Change voices");
     await click(".create-steps li:nth-child(5) button");
     await visible(".create-download a");
     await fit(320);

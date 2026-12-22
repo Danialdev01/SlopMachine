@@ -39,5 +39,11 @@ export function checkRequest(input) {
         need(film.shots.every((_, i) => voice.has(i)), 'A recorded line is missing for a shot');
         need([...voice.values()].every(f => /^line-\d{1,3}\.mp3$/.test(f)), 'A recorded line has a wrong file name');
     }
-    return {mode, film, kit, width, height, fps, only, voice};
+    const backend = input.backend ?? '3d';
+    need(['3d', 'explainer'].includes(backend), 'backend must be 3d or explainer');
+    need(backend !== 'explainer' || (typeof input.scene === 'string' && input.scene.length <= 200_000), 'The explainer backend needs a scene of at most 200 KB');
+    // Who speaks each shot, for the studio voice: 0 is the narrator, 1-4 the cast in order.
+    const speakers = Array.isArray(input.speakers) ? input.speakers : [];
+    need(speakers.every(n => Number.isInteger(n) && n >= 0 && n <= 4), 'speakers must be numbers from 0 to 4');
+    return {mode, film, kit, width, height, fps, only, voice, backend, scene: backend === 'explainer' ? input.scene : null, speakers};
 }

@@ -25,7 +25,7 @@ const text = {
     },
     modal: {
         secret: "Token secret",
-        intro: "Renders videos on Modal instead of this server. Deploy the render app first, then paste its address and a proxy token.",
+        intro: "Renders videos on Modal instead of this server. Deploy the render app first, then paste its address and a proxy auth token from Modal → Settings → Proxy Auth Tokens (ID wk-…, secret ws-…). API tokens (ak-…) do not work here.",
         usage: "Render seconds this month",
     },
 };

@@ -18,8 +18,8 @@ Enter a password of 12 or more characters when prompted, then sign in at [the lo
 
 Choose **New video** to make a video in five steps at `/create`:
 
-1. **Idea.** Enter a title and description, add pictures or reference links, and pick the AI that writes it: a saved Codex or Claude subscription, an API key, or copy and paste with any chat app.
-2. **Research and draft.** The AI writes the idea, three hooks, the script and a storyboard. Edit any of it, then choose a template. The first is the 3D Animated Template, read from the licensed folder in `docs/external/`.
+1. **Idea.** Enter a title and description, choose one of 132 video styles (or leave it on Auto so the AI picks one when it improves the idea or writes the draft), add pictures or reference links, and pick the AI that writes it: a saved Codex or Claude subscription, an API key, or copy and paste with any chat app.
+2. **Research and draft**, in three parts. *Script and research:* the AI writes the idea, three hooks, the script and a storyboard, guided by the style's palette and pacing, and you edit any of it. *Cast and sets:* edit each character, set and object, change one with AI, and draw a design sheet that every shot is drawn from. *Voices:* each shot has a speaker; the AI suggests three ElevenLabs voices per speaker from your voices and the public library in the film's language, you play the samples and confirm. Explainer styles is used when a style and an AI are chosen (install the engine with `bash scripts/fetch-explainer-video.sh`), otherwise the 3D Animated Template from the licensed folder in `docs/external/`.
 3. **Preview.** The studio draws one frame per shot. Redraw any of them.
 4. **Generate.** Approve the preview to render the full video on this server.
 5. **Publish.** Download the video and copy its title, caption and hashtags to post it yourself. Direct publishing is not built yet.
