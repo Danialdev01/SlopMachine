@@ -8,4 +8,8 @@ return [
     // The explainer-video engine (MIT) for the "Explainer styles" template: scripts/fetch-explainer-video.sh installs it.
     'explainer' => env('EXPLAINER_ROOT', storage_path('app/explainer-video')),
     'worker' => env('FILM_WORKER', base_path('workers/film3d/src/limits.py')),
+    // Seconds a writer job waits for a subscription account that another job is still using.
+    'writer_wait' => (int) env('FILM_WRITER_WAIT', 5),
+    // Browsers one local render draws with at once. 0 picks a third of the CPU cores, at most 4.
+    'browsers' => (int) env('FILM_BROWSERS', 0),
 ];

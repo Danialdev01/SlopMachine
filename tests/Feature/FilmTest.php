@@ -362,7 +362,8 @@ class FilmTest extends TestCase
         $this->assertSame('cgpgrey-stick-logic', $this->film()->style);
     }
 
-    public function test_the_explainer_template_has_the_ai_write_a_scene_and_fixes_it_when_it_fails(): void
+    /** A stand-in explainer-video engine with one style. */
+    private function engine(): string
     {
         $engine = "$this->root/engine";
         foreach (['core/runtime/stage.js' => '', 'core/runtime/motion.js' => '', 'node_modules/three/build/three.module.js' => '',
@@ -370,8 +371,93 @@ class FilmTest extends TestCase
             File::ensureDirectoryExists(dirname("$engine/$file"));
             file_put_contents("$engine/$file", $text);
         }
-        $scene = fn (string $marker) => "Here:\n```js\nimport * as THREE from 'three';\nimport { ExplainerStage } from '/core/runtime/stage.js';\n// $marker\n".str_repeat("// a line that pads the module\n", 8)
+
+        return $engine;
+    }
+
+    /** An AI reply with a scene module, marked so a test can tell scenes apart. */
+    private function sceneReply(string $marker): string
+    {
+        return "Here:\n```js\nimport * as THREE from 'three';\nimport { ExplainerStage } from '/core/runtime/stage.js';\n// $marker\n".str_repeat("// a line that pads the module\n", 8)
             ."const st = new ExplainerStage({ captions: FILM.captions });\nst.start((t, s) => s.drawCaptions(t));\n```";
+    }
+
+    /** What the fake Claude was sent in call $n: the prompt and how many pictures came with it. */
+    private function asked(int $n): array
+    {
+        $content = json_decode(json_decode(file_get_contents("$this->root/asked-$n"), true)[1], true)['message']['content'];
+
+        return [implode("\n", array_column(array_filter($content, fn ($c) => $c['type'] === 'text'), 'text')), count(array_filter($content, fn ($c) => $c['type'] === 'image'))];
+    }
+
+    public function test_the_explainer_scene_is_written_once_for_the_designs_the_stills_and_the_video(): void
+    {
+        $engine = $this->engine();
+        $ai = $this->ai($this->sceneReply('FIRST'), $this->sceneReply('SECOND'));
+        $id = $this->drafted();
+        config(['films.explainer' => $engine]);
+        $this->post("/v1/films/$id/idea", $this->idea(['style' => 'stick-qa-history'] + $ai))->assertSessionHasNoErrors();
+        $this->post("/v1/films/$id/template", ['template' => 'explainer'])->assertSessionHasNoErrors();
+        $calls = fn () => count(glob("$this->root/asked-*"));
+
+        // The design sheet writes the film's scene and draws every item with it, in sheet mode.
+        $this->post("/v1/films/$id/designs")->assertSessionHasNoErrors();
+        $job = $this->work();
+        $this->assertSame('succeeded', $job->state, (string) $job->error);
+        $this->assertSame(1, $calls());
+        [$prompt, $pictures] = $this->asked(0);
+        $this->assertStringContainsString('FILM.mode === "sheet"', $prompt);
+        $this->assertStringContainsString('"id":"workshop:day:lamp"', $prompt);
+        $this->assertSame(0, $pictures);
+        $scene = json_decode($this->film()->scene, true);
+        $this->assertStringContainsString('// FIRST', $scene['code']);
+        $this->assertSame([(int) $this->film()->version, 'stick-qa-history'], [$scene['version'], $scene['style']]);
+        $designs = array_column(json_decode($this->film()->designs, true)['images'], 'file');
+        $this->assertCount(2, $designs);
+
+        // The preview reuses that scene: no AI call, and every shot is drawn with it.
+        $this->post("/v1/films/$id/preview")->assertSessionHasNoErrors();
+        $job = $this->work();
+        $this->assertSame('succeeded', $job->state, (string) $job->error);
+        $this->assertSame(1, $calls());
+        $this->assertSame([2, 'Drawing the stills'], [json_decode($job->progress, true)['steps'], json_decode($job->progress, true)['step']], 'no writing step');
+        $this->assertCount(6, $this->shown($id)['previews']);
+
+        // Nothing changed: the design sheet keeps every picture.
+        $this->post("/v1/films/$id/designs")->assertSessionHasNoErrors();
+        $this->assertSame('succeeded', $this->work()->state);
+        $this->assertSame($designs, array_column(json_decode($this->film()->designs, true)['images'], 'file'));
+        $this->assertSame(1, $calls());
+
+        // A new plan version: the next preview writes a new scene from the last one, seeing the designs still current.
+        $plan = $this->shown($id)['plan'];
+        $plan['cast'][0]['description'] = 'Taller now.';
+        $this->put("/v1/films/$id/plan", ['version' => $this->film()->version, 'plan' => $plan])->assertSessionHasNoErrors();
+        $this->post("/v1/films/$id/preview")->assertSessionHasNoErrors();
+        $job = $this->work();
+        $this->assertSame('succeeded', $job->state, (string) $job->error);
+        $this->assertSame(2, $calls());
+        [$prompt, $pictures] = $this->asked(1);
+        $this->assertStringContainsString("<last_module>", $prompt);
+        $this->assertStringContainsString('// FIRST', $prompt);
+        $this->assertSame(1, $pictures, 'the set design is current, the changed character is not');
+        $this->assertStringContainsString('The 1 attached pictures are the approved designs', $prompt);
+        $this->assertStringContainsString('// SECOND', json_decode($this->film()->scene, true)['code']);
+
+        // Only the changed character is redrawn; it is drawn by the new scene, and so is the set.
+        $this->post("/v1/films/$id/designs")->assertSessionHasNoErrors();
+        $this->assertSame('succeeded', $this->work()->state);
+        $this->assertSame(2, $calls());
+        $now = array_column(json_decode($this->film()->designs, true)['images'], 'file');
+        $this->assertNotContains($designs[0], $now);
+        $this->assertNotContains($designs[1], $now, 'a design drawn by an older scene is redrawn');
+        $this->assertSame([false, false], array_column($this->shown($id)['designs'], 'stale'));
+    }
+
+    public function test_the_explainer_template_has_the_ai_write_a_scene_and_fixes_it_when_it_fails(): void
+    {
+        $engine = $this->engine();
+        $scene = fn (string $marker) => $this->sceneReply($marker);
         $ai = $this->ai("```js\nfetch('https://example.com'); import x from 'left-pad';\n".str_repeat("// pad\n", 40).'```', $scene('BROKEN'), $scene('GOOD'));
         $id = $this->drafted();
 
@@ -468,6 +554,51 @@ class FilmTest extends TestCase
         $this->assertStringContainsString('paid', strtolower((string) $this->work()->error));
     }
 
+    public function test_a_video_split_across_modal_containers_counts_every_container(): void
+    {
+        $endpoint = 'https://studio--slopmachine-render-web.us-east.modal.run';
+        config(['studio.modal.enabled' => true, 'studio.modal.poll_seconds' => 0, 'films.worker' => "$this->root/no-local-worker.py"]);
+        Spend::setControls($this->brand->workspace_id, ['paid_enabled' => true]);
+        $this->postJson('/studio-connections', ['brand_id' => $this->brand->id, 'platform' => 'modal', 'label' => 'Main', 'secret' => 'ws-private-secret',
+            'settings' => ['endpoint' => $endpoint, 'token_id' => 'wk-public-id']])->assertRedirect();
+        $id = $this->drafted();
+        DB::table('films')->where('id', $id)->update(['template' => 'animated_3d']);
+        ob_start();
+        imagejpeg(imagecreatetruecolor(36, 64));
+        $jpeg = ob_get_clean();
+        exec('/usr/bin/ffmpeg -v error -f lavfi -i color=c=red:s=54x96:d=1 -pix_fmt yuv420p -y '.escapeshellarg("$this->root/film.mp4"));
+        $mp4 = file_get_contents("$this->root/film.mp4");
+        $mode = null;
+        Http::fake(["$endpoint/films" => function (Request $r) use (&$mode) {
+            $mode = $r['request']['mode'];
+
+            return Http::response(['id' => 'x'], 202);
+        },
+            "$endpoint/films/*/files/*" => fn (Request $r) => Http::response(str_ends_with($r->url(), '.mp4') ? $mp4 : $jpeg),
+            "$endpoint/films/*" => function (Request $r) use (&$mode, $jpeg, $mp4) {
+                if ($r->method() === 'DELETE') {
+                    return Http::response(['ok' => true]);
+                }
+                if ($mode === 'stills') {
+                    $files = array_map(fn ($i) => ['shot' => $i, 'file' => "shot-$i.jpg", 'sha256' => hash('sha256', $jpeg)], range(0, 5));
+
+                    return Http::response(['state' => 'succeeded', 'seconds' => 30, 'files' => array_column($files, 'file'), 'output' => ['ok' => true, 'files' => $files]]);
+                }
+
+                // Four containers drew for about 40 minutes each: 9,000 seconds, more than one function's limit.
+                return Http::response(['state' => 'succeeded', 'seconds' => 9000.4, 'files' => ['film.mp4', 'cover.jpg'], 'output' => ['ok' => true, 'video' => 'film.mp4', 'cover' => 'cover.jpg',
+                    'sha256' => hash('sha256', $mp4), 'cover_sha256' => hash('sha256', $jpeg), 'duration_ms' => 1000, 'frames' => 30, 'loudness' => ['lufs' => -14, 'true_peak' => -1.5]]]);
+            }]);
+        $this->post("/v1/films/$id/preview")->assertSessionHasNoErrors();
+        $this->assertSame('succeeded', $this->work()->state);
+        $this->post("/v1/films/$id/approve", ['version' => 1])->assertSessionHasNoErrors();
+        $job = $this->work();
+        $this->assertSame('succeeded', $job->state, (string) $job->error);
+        $this->assertNotNull($this->shown($id)['video']);
+        $usage = DB::table('service_usage')->orderByDesc('created_at')->orderByDesc('id')->first();
+        $this->assertSame(['settled', 9001], [$usage->state, (int) $usage->used]);
+    }
+
     public function test_speakers_cast_notes_and_one_item_changes(): void
     {
         $plan = $this->plan();
@@ -525,6 +656,15 @@ class FilmTest extends TestCase
         $this->put("/v1/films/$id/plan", ['version' => $this->film()->version, 'plan' => $plan])->assertSessionHasNoErrors();
         $this->assertSame([true, false], array_column($this->shown($id)['designs'], 'stale'));
         $this->assertSame(1, count(File::files(Films::folder($id))) - count($this->shown($id)['previews']) - 1, 'design files are kept');
+
+        // Only the changed character is drawn again; the set keeps its picture.
+        $before = array_column(json_decode($this->film()->designs, true)['images'], 'file');
+        $this->post("/v1/films/$id/designs")->assertSessionHasNoErrors();
+        $this->assertSame('succeeded', $this->work()->state);
+        $after = array_column(json_decode($this->film()->designs, true)['images'], 'file');
+        $this->assertNotSame($before[0], $after[0]);
+        $this->assertSame($before[1], $after[1]);
+        $this->assertSame([false, false], array_column($this->shown($id)['designs'], 'stale'));
     }
 
     public function test_the_ai_suggests_voices_per_speaker_and_the_owner_confirms_them(): void

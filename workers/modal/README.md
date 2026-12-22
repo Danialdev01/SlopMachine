@@ -26,6 +26,8 @@ Deploy again after any change to `workers/hyperframes` that changes `BUILD`. The
 
 When Modal is enabled and connected for the film's brand, **Draw the preview** and **Approve and make the video** run on Modal instead of this server. Progress, the scene repair loop and every file check work the same way.
 
+A video with two or more shots is split: the web function starts `film_part` containers (two for a film estimated under 20 seconds, else four), each drawing its share of the frames with two browsers, and when all have finished it starts one `film_join` container that adds the voice and checks the film. Progress adds up the parts' frames. A failed part stops the others and fails the video with its error; cancelling stops every container. The render containers stay offline; only the web function starts and stops them. An app deployed before this change still draws videos in one container, because the studio sends the same request.
+
 The deploy copies what this server has into your private Modal image:
 
 - the explainer-video engine from `EXPLAINER_ROOT` (default `storage/app/explainer-video`, installed with `bash scripts/fetch-explainer-video.sh`);
@@ -40,10 +42,12 @@ A template that was missing at deploy time fails on Modal with "This Modal app c
 | `MODAL_MONTHLY_SECONDS` | Render seconds allowed per workspace and calendar month. Default 36000, which is ten hours. |
 | `MODAL_POLL_SECONDS` | Wait between status checks. Default 5. |
 | Render container | 4 CPU, 4 GiB memory, no network access, at most two at once, stopped after 20 minutes |
-| Film container | 8 CPU, 8 GiB memory, no network access, one job per container, at most two at once. Stills stop after 20 minutes, videos after 2 hours |
+| Film container (`film`) | 8 CPU, 16 GiB memory, no network access, one job per container, at most four at once. Stills stop after 20 minutes, videos after 2 hours |
+| Video part (`film_part`) | 8 CPU, 16 GiB memory, no network access, at most eight at once, stopped after 2 hours |
+| Video join (`film_join`) | 4 CPU, 8 GiB memory, no network access, stopped after 30 minutes |
 | Web container | 0.25 CPU, 512 MiB, at most one, stops after about a minute without requests |
 
-The studio holds 1200 seconds before each render or set of stills, and 7200 before each film video, then replaces the hold with the time used. If Modal stops answering, the full hold stays counted. A render is refused when fewer than 1200 seconds remain. The cap counts render seconds, not money, and does not include the web container. Set a budget in Modal too.
+The studio holds 1200 seconds before each render or set of stills, and 7200 before each film video, then replaces the hold with the time used. A split video reports the seconds of all its containers added up (up to four times the hold), so it finishes sooner but uses more seconds than one container would: each extra container adds a start-up of a minute or two, and full-size 3D frames cost about twice the drawing of the old 2/3-size frames. If Modal stops answering, the full hold stays counted. A render is refused when fewer than 1200 seconds remain. The cap counts render seconds, not money, and does not include the web container. Set a budget in Modal too.
 
 A failed Modal render is never repeated on the server automatically. Freezing spending, pausing work or turning paid work off blocks new Modal renders.
 
@@ -58,7 +62,7 @@ These commands never contact Modal. Use Python with `modal`, `fastapi`, `httpx` 
 ```sh
 python workers/modal/test_app.py            # HTTP routes
 python workers/modal/test_app.py --render   # also renders 15 seconds with the local worker
-python workers/modal/test_app.py --film     # also draws explainer stills and a two-shot film with workers/film3d (needs EXPLAINER_ROOT)
+python workers/modal/test_app.py --film     # also draws explainer stills, a two-shot film and the same film in two parts with workers/film3d (needs EXPLAINER_ROOT)
 MODAL_LOCAL_PYTHON=/path/to/python php artisan test --filter=ExternalServicesTest
 ```
 

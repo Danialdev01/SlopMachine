@@ -4,9 +4,12 @@
 
 Every task of this project, by stage. Attachments are in `.agent/references/todo/<task id>/`.
 
-## Inbox (0)
+## Inbox (1)
 
-_Nothing here._
+### create a way for me to see the agents logs and the metrics so that i can improve on the application. I want every possible data so that i can improve the performance of the application.
+
+<!-- task:ac03c9b6-abe1-4cee-a419-5003e6641477 -->
+- stage: inbox · status: idle · updated: 2026-12-22T09:07:07.808Z
 
 ## Planned (1)
 

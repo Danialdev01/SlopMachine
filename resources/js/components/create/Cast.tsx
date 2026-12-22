@@ -89,14 +89,6 @@ export function Cast({
     return (
         <div className="create-cast">
             <div className="create-part-head">
-                <div>
-                    <h2>Cast and sets</h2>
-                    <p>
-                        Shape each character, set and object on its own. Their
-                        designs become the reference every shot of the video is
-                        drawn from.
-                    </p>
-                </div>
                 {!(mine && active(mine)) && (
                     <button
                         type="button"

@@ -57,14 +57,22 @@ Laravel runs `/usr/bin/python3 -I workers/film3d/src/limits.py` in an empty priv
  "kit": "/abs/…/references/source/src",   // the licensed 3D kit, read only, bundled at run time
  "width": 1080, "height": 1920, "fps": 30,
  "only": [0, 3],                          // stills only, optional: shot indexes to redraw
- "voice": [{"shot": 0, "file": "line-0.mp3"}]}  // video only, optional. Missing: the local voice reads every line
+ "voice": [{"shot": 0, "file": "line-0.mp3"}],  // video only, optional. Missing: the local voice reads every line
+ "browsers": 3,                           // optional, 1-8 (default 2): browsers drawing at once. Laravel sends FILM_BROWSERS or a third of the cores, at most 4
+ "small": true}                           // optional: a 3D film longer than 100 s is drawn at half size and scaled up, so a slow server ends in time
 ```
 
-With `"backend": "explainer"`, `"scene": "<ES module>"` and `kit` set to the explainer-video engine folder, the same stills and video are drawn by the scene the owner's AI wrote for the Explainer styles template (`workers/film3d/src/explainer.mjs`). The scene reads `window.FILM` (`{title, language, fps, duration, width, height, shots: [{start, end, beat, line, visual}], captions: [{text, start, end}]}`), may import only `three`, `three/addons/…` and `/core/runtime/*.js`, and always gets a 9:16 stage in capture mode. Stills are then 1080x1920. A page error or a scene that draws only flat frames fails the job with that message, which Laravel sends back to the AI up to twice.
+Stills and 3D video frames are drawn at the full `width` x `height`. The 3D kit's light pass renders into a 4x multisampled target, so edges are smoothed without a larger canvas.
+
+A video can be split across machines (the Modal app does this). Each machine runs `"mode": "video-part"` with `"part": {"index": i, "count": n}`: it records or reads the voice, cuts the same frame ranges as the others (each within one shot, at most 100 frames, small enough to keep `browsers` x `count` browsers busy) and encodes every range whose number modulo `count` is `index` as `part-NNN.mp4`; the part with frame 0 also writes `cover.jpg`. It reports `{"ok": true, "parts": ["part-000.mp4"], "frames": 0}`. One machine then runs `"mode": "video-join"` with the same `part.count` and every part file and `cover.jpg` in its folder, and reports exactly what `video` reports. A missing or foreign part fails the join. These two modes run without the supervisor, inside the Modal sandbox.
+
+With `"backend": "explainer"`, `"scene": "<ES module>"` and `kit` set to the explainer-video engine folder, the same stills and video are drawn by the scene the owner's AI wrote for the Explainer styles template (`workers/film3d/src/explainer.mjs`). The scene reads `window.FILM` (`{mode: "film", title, language, fps, duration, width, height, shots: [{start, end, beat, line, visual}], captions: [{text, start, end}]}`), may import only `three`, `three/addons/…` and `/core/runtime/*.js`, and always gets a 9:16 stage in capture mode. Stills are then 1080x1920. A page error or a scene that draws only flat frames fails the job with that message, which Laravel sends back to the AI up to twice.
+
+One scene serves the whole film. The design sheet sends `"sheet": true` and `"items": [{"kind": "cast" | "set" | "object", "id", "name"}]`, one per shot of the sheet; the scene then sees `FILM.mode` `"sheet"`, each shot carries its item's `kind`, `id` and `name`, and there are no captions. Laravel keeps the scene in `films.scene` with its plan version and style and reuses it for the stills and the video; a still or design records which scene drew it, so one drawn by an older scene is drawn again.
 
 It writes `progress.json` (`{"done": 12, "total": 900, "step": "frames"}`) as it works, and prints one JSON line last:
 
-- stills: `{"ok": true, "files": [{"shot": 0, "file": "shot-0.jpg", "sha256": ""}]}` (540x960 JPEG, the shot's key moment, with a caption)
+- stills: `{"ok": true, "files": [{"shot": 0, "file": "shot-0.jpg", "sha256": ""}]}` (1080x1920 JPEG, the shot's key moment, with a caption)
 - video: `{"ok": true, "video": "film.mp4", "cover": "cover.jpg", "sha256": "", "cover_sha256": "", "duration_ms": 0, "frames": 0, "loudness": {"lufs": -14, "true_peak": -1.5}, "shots": [{"shot": 0, "start_ms": 0, "end_ms": 0}]}`
 
 On failure it exits non-zero with a one-line `Error: …` on stderr.

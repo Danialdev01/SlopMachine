@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
+import {execFileSync, spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {existsSync, readFileSync} from 'node:fs';
+import {copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {checkRequest, words} from '../src/request.mjs';
@@ -138,7 +139,7 @@ test('stills: the contract, end to end through the supervisor', {timeout: 600000
             const path = join(job.dir, f.file);
             assert.ok(jpeg(path));
             assert.equal(f.sha256, createHash('sha256').update(readFileSync(path)).digest('hex'));
-            assert.equal(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', path], {encoding: 'utf8'}).trim(), '540,960');
+            assert.equal(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', path], {encoding: 'utf8'}).trim(), '1080,1920');
         }
         const p = JSON.parse(readFileSync(join(job.dir, 'progress.json'), 'utf8'));
         assert.deepEqual([p.done, p.total, p.step], [2, 2, 'frames']);
@@ -162,6 +163,54 @@ test('video: two shots decode with synchronized picture and sound', {
         assert.ok(Math.abs(+video.duration - audio.duration) < .1);
         execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-xerror', '-i', path, '-f', 'null', '-']);
     } finally { job.clean(); }
+});
+
+/** Runs render.mjs straight in `dir`, as a Modal container does (no supervisor there: Modal is the sandbox). */
+async function direct(request, dir) {
+    const child = spawn(process.execPath, [join(import.meta.dirname, '../src/render.mjs')], {cwd: dir, env: {PATH: process.env.PATH, HOME: dir}});
+    let out = '', err = '';
+    child.stdout.on('data', d => { out += d; }); child.stderr.on('data', d => { err += d; });
+    child.stdin.end(JSON.stringify({kit: KIT, ...request}));
+    const code = await new Promise(done => child.on('close', done));
+    return {code, err, out: code === 0 ? JSON.parse(out.trim().split('\n').at(-1)) : null};
+}
+
+test('video: parts drawn on two machines join into the same checked film', {
+    timeout: 900000,
+    skip: !process.env.FILM3D_VIDEO && 'set FILM3D_VIDEO=1 to render the short MP4',
+}, async () => {
+    const film = {...en, shots: en.shots.slice(0, 2)}, base = {film, width: 180, height: 320, fps: 5, browsers: 1};
+    const dirs = [0, 1, 2].map(() => mkdtempSync(join(tmpdir(), 'film3d-part-')));
+    try {
+        const parts = await Promise.all([0, 1].map(index => direct({...base, mode: 'video-part', part: {index, count: 2}}, dirs[index])));
+        parts.forEach(p => assert.equal(p.code, 0, p.err));
+        assert.ok(parts.every(p => p.out.parts.length >= 1) && parts[0].out.frames === parts[1].out.frames);
+        assert.ok(existsSync(join(dirs[0], 'cover.jpg')) && !existsSync(join(dirs[1], 'cover.jpg')), 'the part with frame 0 draws the cover');
+        const files = [...parts[0].out.parts.map(f => [0, f]), ...parts[1].out.parts.map(f => [1, f]), [0, 'cover.jpg']];
+        // One part missing: the join refuses.
+        for (const [i, f] of files.slice(1)) copyFileSync(join(dirs[i], f), join(dirs[2], f));
+        const missing = await direct({...base, mode: 'video-join', part: {index: 0, count: 2}}, dirs[2]);
+        assert.equal(missing.code, 1);
+        assert.match(missing.err, /A part of the video is missing/);
+        copyFileSync(join(dirs[files[0][0]], files[0][1]), join(dirs[2], files[0][1]));
+        const joined = await direct({...base, mode: 'video-join', part: {index: 0, count: 2}}, dirs[2]);
+        assert.equal(joined.code, 0, joined.err);
+        assert.equal(joined.out.frames, parts[0].out.frames);
+        const path = join(dirs[2], joined.out.video);
+        const {streams} = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-count_packets', '-show_streams', '-of', 'json', path]));
+        assert.equal(+streams.find(s => s.codec_type === 'video').nb_read_packets, joined.out.frames);
+        execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-xerror', '-i', path, '-f', 'null', '-']);
+    } finally { dirs.forEach(d => rmSync(d, {recursive: true, force: true})); }
+});
+
+test('the request check knows parts, browsers and the design sheet', () => {
+    const base = {kit: KIT, film: en};
+    assert.throws(() => checkRequest({...base, mode: 'video-part'}), /video-part needs a part/);
+    assert.throws(() => checkRequest({...base, mode: 'video-part', part: {index: 2, count: 2}}), /part needs/);
+    assert.throws(() => checkRequest({...base, mode: 'stills', browsers: 0}), /browsers/);
+    assert.throws(() => checkRequest({...base, mode: 'stills', sheet: true, items: []}), /design sheet/);
+    assert.equal(checkRequest({...base, mode: 'stills'}).browsers, 2);
+    assert.deepEqual(checkRequest({...base, mode: 'video-join', part: {index: 0, count: 4}}).part, {index: 0, count: 4});
 });
 
 test('every word draws without an error', {timeout: 3600000, skip: !process.env.FILM3D_FULL && 'set FILM3D_FULL=1 to draw all 25 coverage stills'}, async () => {

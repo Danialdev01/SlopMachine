@@ -29,6 +29,14 @@ test('the scene reads shot times and short captions from window.FILM', () => {
     assert.ok(captions(t).every(c => c.end > c.start && c.text.split(' ').length <= 4));
 });
 
+test('the design sheet is the same scene in sheet mode: one item per shot and no captions', () => {
+    const t = layout(en.shots), items = en.shots.map((_, i) => ({kind: 'cast', id: `c${i}`, name: `Cast ${i}`}));
+    const film = filmData(en, t, 30), sheet = filmData(en, t, 30, items);
+    assert.deepEqual([film.mode, sheet.mode], ['film', 'sheet']);
+    assert.deepEqual(sheet.captions, []);
+    assert.deepEqual([sheet.shots[2].kind, sheet.shots[2].id, sheet.shots[2].name], ['cast', 'c2', 'Cast 2']);
+});
+
 test('a scene may import only the engine and three', {skip: !ready && 'no explainer-video engine'}, async () => {
     for (const bad of ["import 'node:fs';", "import x from 'https://cdn.example/x.js';", "import x from '/core/runtime/../../package.json';", "import x from './core/runtime/stage.js';"])
         await assert.rejects(page(ENGINE, bad + scene), /may only import/);

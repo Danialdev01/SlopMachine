@@ -170,7 +170,8 @@ final class Modal
             if (! $response->successful()) {
                 throw self::refused($response->status());
             }
-            $used = min($limit, max(1, (int) ceil((float) $response->json('seconds'))));
+            // A video is split across up to four containers; the app reports their seconds added up.
+            $used = min($limit * ($request['mode'] === 'video' ? 4 : 1), max(1, (int) ceil((float) $response->json('seconds'))));
             if ($response->json('state') !== 'succeeded') {
                 Services::settle($hold, $used, $job);
                 $finished = true;

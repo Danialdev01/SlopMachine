@@ -25,12 +25,16 @@ export function captions(timeline, size = 4) {
     return out;
 }
 
-/** What the scene reads as window.FILM. Times are seconds from the start of the video. */
-export function filmData(film, timeline, fps) {
+/**
+ * What the scene reads as window.FILM. Times are seconds from the start of the video. With `items` it is the
+ * design sheet: mode "sheet", one character, set or object per shot, and no captions.
+ */
+export function filmData(film, timeline, fps, items = null) {
     return {
-        title: film.title, language: film.language, fps, duration: timeline.duration, width: 1080, height: 1920,
-        shots: timeline.shots.map(s => ({start: s.start, end: s.end, beat: film.shots[s.shot].beat, line: film.shots[s.shot].line, visual: film.shots[s.shot].visual})),
-        captions: captions(timeline),
+        mode: items ? 'sheet' : 'film', title: film.title, language: film.language, fps, duration: timeline.duration, width: 1080, height: 1920,
+        shots: timeline.shots.map((s, i) => ({start: s.start, end: s.end, beat: film.shots[s.shot].beat, line: film.shots[s.shot].line, visual: film.shots[s.shot].visual,
+            ...(items ? {kind: items[i].kind, id: items[i].id, name: items[i].name} : {})})),
+        captions: items ? [] : captions(timeline),
     };
 }
 
@@ -95,6 +99,7 @@ export async function open(html, data) {
             throw Error(problems[0] ?? 'The scene never started its stage: create an ExplainerStage and call stage.start(render)');
         }
         if (problems.length) throw Error(problems[0]);
+        // A page screenshot is the fastest way out: reading the canvases in the page means a slow WebGL readback.
         return {browser, async draw(t, {quality = .9} = {}) {
             await tab.evaluate(async at => {
                 await window.STAGE.seekTo(at);

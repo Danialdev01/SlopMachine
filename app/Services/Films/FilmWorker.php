@@ -152,9 +152,11 @@ final class FilmWorker
             $kind === 'draft' => ['Researching and writing' => 85, 'Fixing the reply' => 10, 'Checking the plan' => 5],
             $kind === 'ask' && ($input['task'] ?? '') === 'voices' => ['Finding voices' => 15, 'Choosing voices' => 70, 'Fixing the reply' => 10, 'Checking the picks' => 5],
             $kind === 'ask' => [FilmRevision::TASKS[$input['task'] ?? ''] ?? 'Asking the AI' => 85, 'Fixing the reply' => 10, 'Checking the change' => 5],
-            $kind === 'preview' && $explainer => ['Writing the scene' => 45, 'Fixing the scene' => 10, 'Drawing the stills' => 45],
+            $kind === 'preview' && $explainer && ! self::reusable($film) => ['Writing the scene' => 45, 'Fixing the scene' => 10, 'Drawing the stills' => 45],
+            $kind === 'preview' && $explainer => ['Drawing the stills' => 85, 'Fixing the scene' => 15],
             $kind === 'preview' => ['Drawing the stills' => 100],
-            $kind === 'designs' && $explainer => ['Writing the design sheet' => 45, 'Fixing the scene' => 10, 'Drawing the designs' => 45],
+            $kind === 'designs' && $explainer && ! self::reusable($film) => ['Writing the scene' => 45, 'Fixing the scene' => 10, 'Drawing the designs' => 45],
+            $kind === 'designs' && $explainer => ['Drawing the designs' => 85, 'Fixing the scene' => 15],
             $kind === 'designs' => ['Drawing the designs' => 100],
             default => ['Recording voices' => ($input['speakers'] ?? null) ? 12 : 0, 'Drawing frames' => 80, 'Finishing' => 8],
         };
@@ -239,33 +241,99 @@ final class FilmWorker
     }
 
     /**
-     * The design sheet: one picture per character, set and object, drawn with the film's template. With
-     * Explainer styles the AI writes a design scene first, and the film's scene later reuses its drawings.
+     * The film's explainer scene while it still belongs to this plan version and style, else null. One
+     * scene draws the design sheet, the stills and the video, so it is written once.
+     */
+    private static function reusable(object $film): ?array
+    {
+        $scene = json_decode((string) $film->scene, true);
+
+        return is_array($scene) && ($scene['version'] ?? null) === (int) $film->version && ($scene['style'] ?? null) === $film->style && is_string($scene['code'] ?? null) ? $scene : null;
+    }
+
+    /** The last scene written for this film, whatever its version: the base for the next one. */
+    private static function lastScene(object $film): ?string
+    {
+        return json_decode((string) $film->scene, true)['code'] ?? json_decode((string) $film->designs, true)['scene']['code'] ?? null;
+    }
+
+    /** A short name for the scene that drew a picture, so a picture from an older scene is redrawn. */
+    private static function sceneId(?string $code): ?string
+    {
+        return $code === null ? null : substr(hash('sha256', $code), 0, 16);
+    }
+
+    /**
+     * The design sheet: one picture per character, set and object, drawn with the film's template. Only
+     * missing and out-of-date designs are drawn. With Explainer styles the film's one scene draws them in
+     * its sheet mode; it is written here when there is none for this version and style.
      */
     private static function designs(object $brand, object $film, object $job, callable $active): array
     {
         $plan = json_decode($film->plan, true);
         $items = Films::sheet($plan);
         $sheet = ['shots' => array_column($items, 'shot')] + $plan;
-        $store = function (string $dir, array $out) use ($film, $plan, $items) {
+        $saved = json_decode((string) $film->designs, true) ?: [];
+        $old = [];
+        foreach ($saved['images'] ?? [] as $image) {
+            $old["{$image['kind']}:{$image['id']}"] = $image;
+        }
+        $explainer = $film->template === Explainer::ID;
+        // Which items still have a current picture, drawn by $scene when there is one.
+        $kept = fn (?string $scene) => array_filter(array_map(function ($item) use ($old, $film, $plan, $scene) {
+            $image = $old["{$item['kind']}:{$item['id']}"] ?? null;
+
+            return $image && $image['digest'] === Films::designDigest($film, $plan, $item['kind'], $item['id']) && ($image['scene'] ?? null) === $scene
+                && is_file(Films::folder($film->id).'/'.$image['file']) ? $image : null;
+        }, $items));
+        $merge = function (array $keep, string $dir, array $out, ?string $scene) use ($film, $plan, $items) {
             $drawn = array_column($out['files'] ?? [], null, 'shot');
             $images = [];
             foreach ($items as $i => $item) {
-                $images[] = ['kind' => $item['kind'], 'id' => $item['id'], 'file' => self::keep($film, $dir, $drawn[$i] ?? [], 'jpg'), 'digest' => Films::designDigest($film, $plan, $item['kind'], $item['id'])];
+                $images[] = $keep[$i] ?? ['kind' => $item['kind'], 'id' => $item['id'], 'file' => self::keep($film, $dir, $drawn[$i] ?? [], 'jpg'),
+                    'digest' => Films::designDigest($film, $plan, $item['kind'], $item['id']), 'scene' => $scene];
             }
 
             return $images;
         };
-        if ($film->template !== Explainer::ID) {
+        if (! $explainer) {
             self::$p->step('Drawing the designs');
+            $keep = $kept(null);
+            $draw = array_values(array_diff(array_keys($items), array_keys($keep)));
+            $images = $draw ? self::render($film, ['mode' => 'stills', 'film' => $sheet, 'only' => $draw], $job->id, self::SECONDS['designs'], [], $active,
+                fn (string $dir, array $out) => $merge($keep, $dir, $out, null)) : array_values($keep);
 
-            return ['designs' => json_encode(['images' => self::render($film, ['mode' => 'stills', 'film' => $sheet, 'only' => array_keys($items)], $job->id, self::SECONDS['designs'], [], $active, $store)], JSON_THROW_ON_ERROR)];
+            return ['designs' => json_encode(['images' => $images], JSON_THROW_ON_ERROR)];
         }
-        $prompt = Explainer::prompt($film, $sheet, null, true);
-        [$images, $code] = self::drawScene($brand, $film, $job, $active, $prompt, null, 'Writing the design sheet', 'designs',
-            fn (string $code) => self::render($film, ['mode' => 'stills', 'film' => $sheet, 'only' => array_keys($items), 'backend' => 'explainer', 'scene' => $code], $job->id, self::SECONDS['designs'], [], $active, $store));
+        $scene = self::reusable($film);
+        $names = array_map(fn ($i) => ['kind' => $i['kind'], 'id' => $i['id'], 'name' => $i['name']], $items);
+        [$images, $code] = self::drawScene($brand, $film, $job, $active, Explainer::prompt($film, $plan, self::lastScene($film)), $scene['code'] ?? null, 'Writing the scene', 'scene',
+            function (string $code, bool $fresh) use ($film, $job, $active, $items, $sheet, $names, $kept, $merge) {
+                $id = self::sceneId($code);
+                $keep = $fresh ? [] : $kept($id);
+                $draw = array_values(array_diff(array_keys($items), array_keys($keep)));
 
-        return ['designs' => json_encode(['images' => $images, 'scene' => ['code' => $code, 'style' => $film->style]], JSON_THROW_ON_ERROR)];
+                return $draw ? self::render($film, ['mode' => 'stills', 'film' => $sheet, 'only' => $draw, 'backend' => 'explainer', 'scene' => $code, 'sheet' => true, 'items' => $names],
+                    $job->id, self::SECONDS['designs'], [], $active, fn (string $dir, array $out) => $merge($keep, $dir, $out, $id)) : array_values($keep);
+            });
+
+        return ['designs' => json_encode(['images' => $images, 'scene' => ['code' => $code, 'style' => $film->style]], JSON_THROW_ON_ERROR),
+            'scene' => json_encode(['code' => $code, 'version' => (int) $film->version, 'style' => $film->style], JSON_THROW_ON_ERROR)];
+    }
+
+    /** Up to six current design pictures, shown to the AI when it writes the film's scene. */
+    private static function designPictures(object $film): array
+    {
+        $plan = json_decode((string) $film->plan, true);
+        $out = [];
+        foreach (json_decode((string) $film->designs, true)['images'] ?? [] as $image) {
+            $path = Films::folder($film->id).'/'.$image['file'];
+            if (count($out) < 6 && is_file($path) && $image['digest'] === Films::designDigest($film, $plan, $image['kind'], $image['id'])) {
+                $out[] = ['path' => $path, 'mime' => 'image/jpeg'];
+            }
+        }
+
+        return $out;
     }
 
     private static function pictures(object $film): array
@@ -329,11 +397,16 @@ final class FilmWorker
     /** Draw stills and keep them with the digest of the plan they show. */
     private static function stills(object $film, object $job, callable $active, array $plan, array $shots, array $backend): array
     {
-        return self::render($film, ['mode' => 'stills', 'film' => $plan, 'only' => $shots] + $backend, $job->id, self::SECONDS['preview'], [], $active, function (string $dir, array $out) use ($film, $plan, $shots) {
+        $scene = self::sceneId($backend['scene'] ?? null);
+        if (! $shots) {
+            return [];
+        }
+
+        return self::render($film, ['mode' => 'stills', 'film' => $plan, 'only' => $shots] + $backend, $job->id, self::SECONDS['preview'], [], $active, function (string $dir, array $out) use ($film, $plan, $shots, $scene) {
             $previews = json_decode($film->previews, true) ?: [];
             $drawn = array_column($out['files'] ?? [], null, 'shot');
             foreach ($shots as $shot) {
-                $previews[$shot] = ['file' => self::keep($film, $dir, $drawn[$shot] ?? [], 'jpg'), 'digest' => Films::digest($plan, $shot)];
+                $previews[$shot] = ['file' => self::keep($film, $dir, $drawn[$shot] ?? [], 'jpg'), 'digest' => Films::digest($plan, $shot)] + ($scene ? ['scene' => $scene] : []);
             }
             $previews = array_intersect_key($previews, $plan['shots']);
             ksort($previews);
@@ -343,18 +416,25 @@ final class FilmWorker
     }
 
     /**
-     * The explainer template: the AI writes a scene for this plan version and style, then it is drawn.
-     * A scene that fails goes back to the AI with the error, a few times. A new scene redraws every shot.
+     * The explainer template: the film's scene draws the stills. A scene written for this version and style
+     * (usually by the design sheet) is reused without asking the AI; otherwise the AI writes one, seeing the
+     * approved designs. A scene that fails goes back to the AI with the error, a few times. Stills drawn by
+     * another scene are redrawn.
      */
     private static function explained(object $film, object $job, callable $active, array $plan, array $shots): array
     {
-        $saved = json_decode((string) $film->scene, true);
-        $fresh = ! $saved || $saved['version'] !== (int) $film->version || $saved['style'] !== $film->style;
+        $scene = self::reusable($film);
         $brand = (object) ['id' => $film->brand_id, 'workspace_id' => $film->workspace_id];
-        $designs = json_decode((string) $film->designs, true)['scene'] ?? null;
-        $prompt = Explainer::prompt($film, $plan, ($designs['style'] ?? null) === $film->style ? $designs['code'] : null);
-        [$change, $code] = self::drawScene($brand, $film, $job, $active, $prompt, $fresh ? null : $saved['code'], 'Writing the scene', 'scene',
-            fn (string $code, bool $new) => self::stills($film, $job, $active, $plan, $new ? array_keys($plan['shots']) : $shots, ['backend' => 'explainer', 'scene' => $code]));
+        $images = $scene ? [] : self::designPictures($film);
+        $previews = json_decode($film->previews, true) ?: [];
+        [$change, $code] = self::drawScene($brand, $film, $job, $active, Explainer::prompt($film, $plan, self::lastScene($film), count($images)), $scene['code'] ?? null, 'Writing the scene', 'scene',
+            function (string $code, bool $new) use ($film, $job, $active, $plan, $shots, $previews) {
+                $id = self::sceneId($code);
+                $redraw = $new ? array_keys($plan['shots']) : array_values(array_unique([...$shots, ...array_filter(array_keys($plan['shots']), fn ($i) => ($previews[$i]['scene'] ?? null) !== $id)]));
+                sort($redraw);
+
+                return self::stills($film, $job, $active, $plan, $redraw, ['backend' => 'explainer', 'scene' => $code]);
+            }, $images);
 
         return $change + ['scene' => json_encode(['code' => $code, 'version' => (int) $film->version, 'style' => $film->style], JSON_THROW_ON_ERROR)];
     }
@@ -365,13 +445,13 @@ final class FilmWorker
      *
      * @param  callable(string, bool): array  $draw
      */
-    private static function drawScene(object $brand, object $film, object $job, callable $active, string $prompt, ?string $code, string $step, string $what, callable $draw): array
+    private static function drawScene(object $brand, object $film, object $job, callable $active, string $prompt, ?string $code, string $step, string $what, callable $draw, array $images = []): array
     {
         $fresh = $code === null;
-        $code ??= self::scene($brand, $film, $job->id, $active, $prompt, $step, 1, $what);
+        $code ??= self::scene($brand, $film, $job->id, $active, $prompt, $step, 1, $what, $images);
         for ($try = 1; ; $try++) {
             try {
-                self::$p->step(array_key_last(self::$p->steps()));
+                self::$p->step(isset(self::$p->steps()['Drawing the designs']) ? 'Drawing the designs' : 'Drawing the stills');
 
                 return [$draw($code, $fresh), $code];
             } catch (\RuntimeException $e) {
@@ -382,23 +462,23 @@ final class FilmWorker
                 if (! $active() || $try > self::SCENE_REPAIRS || preg_match('/isolation failed|engine was not found|ran out of memory/i', $problem)) {
                     throw new ServiceFailed('film_scene', 'The scene could not be drawn: '.mb_substr($problem, 0, 200).' Try again, or choose another model.');
                 }
-                $code = self::scene($brand, $film, $job->id, $active, Explainer::repair($prompt, $code, $problem), 'Fixing the scene, try '.($try + 1).' of '.(self::SCENE_REPAIRS + 1), $try + 1, $what);
+                $code = self::scene($brand, $film, $job->id, $active, Explainer::repair($prompt, $code, $problem), 'Fixing the scene, try '.($try + 1).' of '.(self::SCENE_REPAIRS + 1), $try + 1, $what, $images);
                 $fresh = true;
             }
         }
     }
 
     /** Ask the chosen AI for the scene module, and once more when the reply breaks the rules. */
-    private static function scene(object $brand, object $film, string $id, callable $active, string $prompt, string $step, int $round, string $what = 'scene'): string
+    private static function scene(object $brand, object $film, string $id, callable $active, string $prompt, string $step, int $round, string $what = 'scene', array $images = []): string
     {
-        $round === 1 ? self::$p->step(array_key_first(self::$p->steps()), $step) : self::$p->step('Fixing the scene', $step);
-        $reply = self::ask1($brand, $film, $id, $active, $prompt, [], "film:$id:$what:$round", $what);
+        $round === 1 && isset(self::$p->steps()['Writing the scene']) ? self::$p->step('Writing the scene', $step) : self::$p->step('Fixing the scene', $step);
+        $reply = self::ask1($brand, $film, $id, $active, $prompt, $images, "film:$id:$what:$round", $what);
         try {
             return Explainer::code($reply);
         } catch (InvalidFilm $e) {
             self::$p->step('Fixing the scene', 'Fixing the scene');
             try {
-                return Explainer::code(self::ask1($brand, $film, $id, $active, Explainer::repair($prompt, $reply, implode(' ', $e->problems)), [], "film:$id:$what:$round:b", $what));
+                return Explainer::code(self::ask1($brand, $film, $id, $active, Explainer::repair($prompt, $reply, implode(' ', $e->problems)), $images, "film:$id:$what:$round:b", $what));
             } catch (InvalidFilm $again) {
                 throw new ServiceFailed('film_scene', 'The AI did not return a usable scene. '.implode(' ', array_slice($again->problems, 0, 3)).' Try again or choose another model.');
             }
@@ -472,6 +552,8 @@ final class FilmWorker
             foreach ($files as $name => $bytes) {
                 file_put_contents("$dir/$name", $bytes);
             }
+            // This server: as many browsers as it can feed, and long 3D films drawn smaller so they end in time.
+            $request += ['browsers' => self::browsers()] + ($request['mode'] === 'video' ? ['small' => true] : []);
             $process = new Process(['/usr/bin/python3', '-I', config('films.worker')], $dir, array_fill_keys(array_keys(getenv()), false),
                 json_encode($request + ['kit' => realpath($explainer ? Explainer::root() : SkillKit::source())], JSON_THROW_ON_ERROR), $seconds);
             try {
@@ -504,6 +586,18 @@ final class FilmWorker
         } finally {
             File::deleteDirectory($dir);
         }
+    }
+
+    /** Browsers for a local render: FILM_BROWSERS, or a third of the cores, at most 4 to stay within the worker's 7 GB. */
+    private static function browsers(): int
+    {
+        if (($set = (int) config('films.browsers')) > 0) {
+            return min(8, $set);
+        }
+        $cores = preg_match_all('/^processor\s*:/m', (string) @file_get_contents('/proc/cpuinfo')) ?: 2;
+
+        // SwiftShader already spreads one browser over several cores: a third of the cores was fastest when measured.
+        return max(1, min(4, intdiv($cores, 3)));
     }
 
     /** Move one checked output into the film's folder under a name of our own. */

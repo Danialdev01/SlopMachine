@@ -93,18 +93,148 @@ final class ElevenLabs
      */
     public static function lines(object $brand, ?array $narrator, string $language, array $lines, string $job, callable $active, ?callable $done = null): array
     {
+        $wanted = [];
+        foreach ($lines as $i => $line) {
+            $voice = ($line['narrator'] ?? null) ?: $narrator;
+            $directed = in_array($voice['model_id'], ['eleven_v4', 'eleven_v3'], true);
+            $text = $directed && $line['direction'] !== '' ? "[{$line['direction']}] {$line['text']}" : $line['text'];
+            $wanted[$i] = ['voice' => $voice, 'text' => $text, 'key' => self::key($voice, $language, $text)];
+        }
+        // Lines bought before cost nothing; the rest are recorded a few at a time.
         $takes = [];
-        foreach ($lines as $line) {
+        foreach ($wanted as $i => $w) {
+            if (($bytes = self::kept($brand, $w['key'])) !== null) {
+                $takes[$i] = $bytes;
+            }
+        }
+        $done && $takes && $done(count($takes));
+        $later = [];
+        foreach (array_chunk(array_diff_key($wanted, $takes), (int) config('studio.elevenlabs.concurrency', 3), true) as $batch) {
             if (! $active()) {
                 throw new ServiceFailed('cancelled', 'Cancelled.');
             }
-            $voice = ($line['narrator'] ?? null) ?: $narrator;
-            $directed = in_array($voice['model_id'], ['eleven_v4', 'eleven_v3'], true);
-            $takes[] = self::take($brand, $voice, $language, $directed && $line['direction'] !== '' ? "[{$line['direction']}] {$line['text']}" : $line['text'], $job);
+            $takes += self::buy($brand, $language, $batch, $job, $later);
             $done && $done(count($takes));
+        }
+        // Lines another job was recording at the same moment, or repeated in this film: wait for that take.
+        foreach ($later as $i) {
+            if (! $active()) {
+                throw new ServiceFailed('cancelled', 'Cancelled.');
+            }
+            $takes[$i] = self::take($brand, $wanted[$i]['voice'], $language, $wanted[$i]['text'], $job);
+            $done && $done(count($takes));
+        }
+        ksort($takes);
+
+        return array_values($takes);
+    }
+
+    /** A take kept for the brand, or null when it was never bought or its file no longer matches. */
+    private static function kept(object $brand, string $key): ?string
+    {
+        $row = DB::table('voice_takes')->where('brand_id', $brand->id)->where('take_key', $key)->first();
+        if (! $row) {
+            return null;
+        }
+        $bytes = Storage::disk('local')->get(self::path($brand, $key));
+        if (is_string($bytes) && hash_equals($row->sha256, hash('sha256', $bytes))) {
+            return $bytes;
+        }
+        DB::table('voice_takes')->where('id', $row->id)->delete();
+
+        return null;
+    }
+
+    /**
+     * Record several lines at once. Each keeps its own lock, spending hold and stored take, exactly as one
+     * line on its own. A line whose lock is taken goes to $later. The first failure is thrown after every
+     * answer has been counted.
+     *
+     * @param  array<int, array{voice: array, text: string, key: string}>  $batch
+     * @param  list<int>  $later
+     * @return array<int, string>
+     */
+    private static function buy(object $brand, string $language, array $batch, string $job, array &$later): array
+    {
+        $connection = Services::guard($brand, 'elevenlabs');
+        $locks = $holds = $takes = [];
+        $failure = null;
+        try {
+            foreach ($batch as $i => $w) {
+                $lock = Cache::lock("voice-take:{$brand->id}:{$w['key']}", 180);
+                if (! $lock->get()) {
+                    $later[] = $i;
+
+                    continue;
+                }
+                $locks[$i] = $lock;
+                if (($bytes = self::kept($brand, $w['key'])) !== null) {
+                    $takes[$i] = $bytes;
+
+                    continue;
+                }
+                $holds[$i] = Services::hold($brand, 'elevenlabs', "elevenlabs:$job:{$w['key']}", mb_strlen($w['text']));
+            }
+            $secret = Services::secret($connection);
+            $responses = $holds ? Http::pool(fn ($pool) => array_map(fn ($i) => $pool->as((string) $i)->withHeaders(['xi-api-key' => $secret])->withoutRedirecting()->connectTimeout(10)->timeout(120)
+                ->post(self::API.'/text-to-speech/'.$batch[$i]['voice']['voice_id'].'?output_format='.self::FORMAT, self::body($batch[$i]['voice'], $language, $batch[$i]['text'])), array_keys($holds))) : [];
+            foreach ($holds as $i => $hold) {
+                $response = $responses[(string) $i] ?? null;
+                unset($holds[$i]);
+                try {
+                    $takes[$i] = self::stored($brand, $batch[$i]['voice'], $batch[$i]['key'], mb_strlen($batch[$i]['text']), $hold, $response);
+                } catch (ServiceFailed $e) {
+                    $failure ??= $e;
+                }
+            }
+        } finally {
+            foreach ($holds as $hold) {
+                Services::release($hold); // Never sent.
+            }
+            foreach ($locks as $lock) {
+                $lock->release();
+            }
+        }
+        if ($failure) {
+            throw $failure;
         }
 
         return $takes;
+    }
+
+    private static function body(array $narrator, string $language, string $text): array
+    {
+        $body = ['text' => $text, 'model_id' => $narrator['model_id']];
+        if ($narrator['model_id'] !== 'eleven_multilingual_v2') {
+            $body['language_code'] = $language; // Multilingual v2 detects the language itself.
+        }
+
+        return $body;
+    }
+
+    /** Count one answer against its hold and keep the take. */
+    private static function stored(object $brand, array $narrator, string $key, int $characters, string $hold, mixed $response): string
+    {
+        if (! $response instanceof \Illuminate\Http\Client\Response) {
+            Services::unknown($hold);
+            throw new ServiceFailed('elevenlabs_unknown', 'ElevenLabs did not answer. Credits may have been used. Check your ElevenLabs history before retrying.');
+        }
+        if (! $response->successful()) {
+            $response->serverError() ? Services::unknown($hold) : Services::release($hold);
+            throw self::refused($response->status());
+        }
+        Services::settle($hold, $characters, $response->header('request-id') ?: null);
+        $bytes = $response->body();
+        if (strlen($bytes) < 400 || strlen($bytes) > 20 << 20) {
+            throw new ServiceFailed('elevenlabs_audio', 'ElevenLabs returned no usable audio.');
+        }
+        if (! Storage::disk('local')->put(self::path($brand, $key), $bytes)) {
+            throw new ServiceFailed('elevenlabs_storage', 'The narration could not be saved.');
+        }
+        DB::table('voice_takes')->insert(['id' => (string) Str::uuid(), 'workspace_id' => $brand->workspace_id, 'brand_id' => $brand->id, 'take_key' => $key,
+            'sha256' => hash('sha256', $bytes), 'voice_id' => $narrator['voice_id'], 'model_id' => $narrator['model_id'], 'characters' => $characters, 'created_at' => now()]);
+
+        return $bytes;
     }
 
     /** Hosts ElevenLabs serves voice samples from. */
@@ -210,47 +340,22 @@ final class ElevenLabs
         $key = self::key($narrator, $language, $text);
 
         return Cache::lock("voice-take:{$brand->id}:$key", 180)->block(150, function () use ($brand, $narrator, $language, $text, $job, $key) {
-            $disk = Storage::disk('local');
-            $row = DB::table('voice_takes')->where('brand_id', $brand->id)->where('take_key', $key)->first();
-            if ($row) {
-                $bytes = $disk->get(self::path($brand, $key));
-                if (is_string($bytes) && hash_equals($row->sha256, hash('sha256', $bytes))) {
-                    return $bytes;
-                }
-                DB::table('voice_takes')->where('id', $row->id)->delete();
+            if (($bytes = self::kept($brand, $key)) !== null) {
+                return $bytes;
             }
             $connection = Services::guard($brand, 'elevenlabs');
             $characters = mb_strlen($text);
             $hold = Services::hold($brand, 'elevenlabs', "elevenlabs:$job:$key", $characters);
-            $body = ['text' => $text, 'model_id' => $narrator['model_id']];
-            if ($narrator['model_id'] !== 'eleven_multilingual_v2') {
-                $body['language_code'] = $language; // Multilingual v2 detects the language itself.
-            }
             try {
-                $response = self::http($connection)->post(self::API.'/text-to-speech/'.$narrator['voice_id'].'?output_format='.self::FORMAT, $body);
+                $response = self::http($connection)->post(self::API.'/text-to-speech/'.$narrator['voice_id'].'?output_format='.self::FORMAT, self::body($narrator, $language, $text));
             } catch (ConnectionException) {
-                Services::unknown($hold);
-                throw new ServiceFailed('elevenlabs_unknown', 'ElevenLabs did not answer. Credits may have been used. Check your ElevenLabs history before retrying.');
+                $response = null;
             } catch (\Throwable $e) {
                 Services::release($hold); // Refused before sending.
                 throw $e;
             }
-            if (! $response->successful()) {
-                $response->serverError() ? Services::unknown($hold) : Services::release($hold);
-                throw self::refused($response->status());
-            }
-            Services::settle($hold, $characters, $response->header('request-id') ?: null);
-            $bytes = $response->body();
-            if (strlen($bytes) < 400 || strlen($bytes) > 20 << 20) {
-                throw new ServiceFailed('elevenlabs_audio', 'ElevenLabs returned no usable audio.');
-            }
-            if (! $disk->put(self::path($brand, $key), $bytes)) {
-                throw new ServiceFailed('elevenlabs_storage', 'The narration could not be saved.');
-            }
-            DB::table('voice_takes')->insert(['id' => (string) Str::uuid(), 'workspace_id' => $brand->workspace_id, 'brand_id' => $brand->id, 'take_key' => $key,
-                'sha256' => hash('sha256', $bytes), 'voice_id' => $narrator['voice_id'], 'model_id' => $narrator['model_id'], 'characters' => $characters, 'created_at' => now()]);
 
-            return $bytes;
+            return self::stored($brand, $narrator, $key, $characters, $hold, $response);
         });
     }
 

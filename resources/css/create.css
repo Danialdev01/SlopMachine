@@ -1726,6 +1726,9 @@ dialog.create-style-dialog {
             align-items: center;
             gap: 8px;
         }
+        > .primary:only-child {
+            margin-left: auto;
+        }
     }
     :is(.create-cast, .create-voices) {
         display: grid;

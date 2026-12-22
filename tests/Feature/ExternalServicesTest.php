@@ -198,6 +198,46 @@ class ExternalServicesTest extends TestCase
         $this->assertSame($scenes, DB::table('service_usage')->where('state', 'settled')->where('reference', 'req-1')->count());
     }
 
+    public function test_film_lines_are_recorded_a_few_at_a_time_and_each_bought_once(): void
+    {
+        $this->licensed();
+        $this->connect('elevenlabs');
+        $narrator = ElevenLabs::narrator($this->brand);
+        $lines = array_map(fn ($i) => ['text' => "Line number $i is spoken here.", 'direction' => ''], range(0, 6));
+        $lines[5]['text'] = $lines[1]['text'];
+        Http::fake([ElevenLabs::API.'/text-to-speech/*' => fn (Request $r) => str_contains($r['text'], 'refused')
+            ? Http::response('', 429) : Http::response($this->audio().'#'.$r['text'], 200, ['request-id' => 'req'])]);
+        $counts = [];
+        $takes = ElevenLabs::lines($this->brand, $narrator, 'en', $lines, 'film-a', fn () => true, function (int $n) use (&$counts) {
+            $counts[] = $n;
+        });
+        $this->assertCount(7, $takes);
+        foreach ($lines as $i => $line) {
+            $this->assertStringEndsWith('#'.$line['text'], $takes[$i], "take $i is in its place");
+        }
+        Http::assertSentCount(6);
+        $this->assertSame(7, end($counts));
+        $this->assertSame($counts, array_values(array_unique($counts)), 'the count only rises');
+        $this->assertSame(6, DB::table('service_usage')->where('state', 'settled')->count());
+
+        // Bought lines cost nothing; a refused line fails the job, and the others in its batch stay bought.
+        $lines[] = ['text' => 'This one is refused.', 'direction' => ''];
+        $lines[] = ['text' => 'A new line is fine.', 'direction' => ''];
+        try {
+            ElevenLabs::lines($this->brand, $narrator, 'en', $lines, 'film-b', fn () => true);
+            $this->fail('Expected a refusal');
+        } catch (ServiceFailed $e) {
+            $this->assertSame('elevenlabs_busy', $e->reason);
+        }
+        Http::assertSentCount(8);
+        $this->assertSame(7, DB::table('voice_takes')->count());
+        $this->assertSame(1, DB::table('service_usage')->where('state', 'released')->count());
+        // Every line lock was let go: the same lines again are served at once from what was bought.
+        array_splice($lines, 7, 1);
+        $this->assertCount(8, ElevenLabs::lines($this->brand, $narrator, 'en', $lines, 'film-c', fn () => true));
+        Http::assertSentCount(8);
+    }
+
     public function test_voice_failures_are_explained_counted_safely_and_never_replaced_by_another_voice(): void
     {
         $this->licensed();

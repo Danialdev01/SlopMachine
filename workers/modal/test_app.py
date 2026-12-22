@@ -2,7 +2,7 @@
 
     python workers/modal/test_app.py            # HTTP contract
     python workers/modal/test_app.py --render   # also renders 15 s with the local worker
-    python workers/modal/test_app.py --film     # also draws explainer stills and a short film with workers/film3d
+    python workers/modal/test_app.py --film     # also draws explainer stills, a short film and the same film in two parts with workers/film3d
 """
 
 import hashlib
@@ -119,6 +119,59 @@ def film_contract():
     print("PASS film contract")
 
 
+def split_contract():
+    shot = lambda n: {"line": "x" * n}
+    assert service.split_count({"mode": "stills", "film": {"shots": [shot(400)] * 4}}) == 1
+    assert service.split_count({"mode": "video", "film": {"shots": [shot(400)]}}) == 1, "one shot is one range"
+    assert service.split_count({"mode": "video", "film": {"shots": [shot(60)] * 3}}) == 2, "about 12 s: two containers"
+    assert service.split_count({"mode": "video", "film": {"shots": [shot(120)] * 6}}) == 4
+
+    # Parts run, then one join; seconds add up; a failed part stops the others.
+    done, spawned, stopped, saved = {}, [], [], []
+    entry = {"parts": ["p0", "p1", "p2"], "join": None, "seconds": 0}
+    poll = lambda: service.split_poll(entry, done.get, lambda: spawned.append("j") or "j", stopped.append, saved.append)
+    assert poll() is None and not spawned
+    done.update(p0={"state": "succeeded", "seconds": 100.0}, p1={"state": "succeeded", "seconds": 90.0})
+    assert poll() is None and not spawned
+    done["p2"] = {"state": "succeeded", "seconds": 95.0}
+    assert poll() is None and spawned == ["j"] and saved and entry["join"] == "j"
+    assert poll() is None and spawned == ["j"], "the join starts once"
+    done["j"] = {"state": "succeeded", "seconds": 20.0, "files": ["film.mp4", "cover.jpg"]}
+    result = poll()
+    assert result["state"] == "succeeded" and result["seconds"] == 305.0 and result["files"] == ["film.mp4", "cover.jpg"], result
+    done, stopped = {"p0": {"state": "failed", "seconds": 7.0, "error": "Shot 1 failed"}}, []
+    entry = {"parts": ["p0", "p1"], "join": None, "seconds": 0}
+    result = service.split_poll(entry, done.get, lambda: "j", stopped.append, saved.append)
+    assert result == {"state": "failed", "seconds": 7.0, "error": "Shot 1 failed"} and stopped == ["p1"], (result, stopped)
+
+    with tempfile.TemporaryDirectory() as root:
+        folder = Path(root)
+        assert service.merged_progress(folder) is None
+        (folder / "progress-0.json").write_text('{"done": 10, "total": 40, "step": "frames"}')
+        (folder / "progress-1.json").write_text('{"done": 5, "total": 38, "step": "frames"}')
+        assert service.merged_progress(folder) == {"done": 15, "total": 78, "step": "frames"}
+        (folder / "progress.json").write_text('{"done": 78, "total": 78, "step": "finishing"}')
+        assert service.merged_progress(folder)["step"] == "finishing"
+    print("PASS split contract")
+
+
+def film_split_real():
+    """A two-shot explainer film drawn as two parts and joined, as the Modal functions would."""
+    engine = Path(os.environ.get("EXPLAINER_ROOT") or service.ENGINE)
+    scene = (service.HERE.parent / "film3d/tests/fixtures/explainer-scene.js").read_text()
+    film = json.loads((service.HERE.parent / "film3d/tests/fixtures/short.en.json").read_text())
+    film = {**film, "shots": film["shots"][:2]}
+    with tempfile.TemporaryDirectory() as root:
+        folder = Path(root)
+        (folder / "request.json").write_text(json.dumps({"mode": "video", "film": film, "backend": "explainer", "scene": scene, "width": 1080, "height": 1920, "fps": 24, "browsers": 1}))
+        parts = [service.run_film(folder, service.PROJECT, {"explainer": engine}, node="node", mode="video-part", part=(i, 2)) for i in range(2)]
+        assert all(p["state"] == "succeeded" for p in parts), parts
+        assert (folder / "parts" / "cover.jpg").is_file() and (folder / "progress-1.json").is_file()
+        joined = service.run_film(folder, service.PROJECT, {"explainer": engine}, node="node", mode="video-join", part=(0, 2))
+        assert joined["state"] == "succeeded" and "film.mp4" in joined["files"] and "cover.jpg" in joined["files"], joined
+        print("PASS film split", [p["seconds"] for p in parts], joined["seconds"], "s", joined["output"]["frames"], "frames")
+
+
 def film_real():
     """Draws two stills and a two-shot film with the explainer fixture scene, as the Modal function would."""
     engine = Path(os.environ.get("EXPLAINER_ROOT") or service.ENGINE)
@@ -157,7 +210,9 @@ def real():
 
 contract()
 film_contract()
+split_contract()
 if "--film" in sys.argv:
     film_real()
+    film_split_real()
 if "--render" in sys.argv:
     real()
