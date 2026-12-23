@@ -3,7 +3,9 @@
 namespace Tests\Feature;
 
 use App\Services\External\ElevenLabs;
+use App\Services\External\Modal;
 use App\Services\External\Services;
+use App\Services\Films\PreviewBudget;
 use App\Services\OwnerProvisioner;
 use App\Services\PlanRenderer;
 use App\Services\Rendering\HyperFrames;
@@ -131,11 +133,47 @@ class ExternalServicesTest extends TestCase
         $check = fn () => $this->postJson("/studio-connections/$modal/check", ['brand_id' => $this->brand->id]);
         $check()->assertJsonValidationErrors('connection');
         config(['studio.modal.enabled' => true]);
-        Http::fake([self::ENDPOINT.'/health' => Http::sequence()->push(['ok' => true, 'build' => 'old'])->push('', 401)->push(['ok' => true, 'build' => HyperFrames::BUILD])]);
+        Http::fake([self::ENDPOINT.'/health' => Http::sequence()->push(['ok' => true, 'build' => 'old'])->push('', 401)->push('', 403)->push(['ok' => true, 'build' => HyperFrames::BUILD])]);
         $check()->assertJsonValidationErrors(['connection' => 'different renderer version']);
         $check()->assertJsonValidationErrors(['connection' => 'rejected the proxy token']);
+        $check()->assertJsonValidationErrors(['connection' => 'workspace permissions']);
         $check()->assertRedirect();
         Http::assertSent(fn (Request $r) => $r->hasHeader('Modal-Key', 'wk-public-id') && $r->hasHeader('Modal-Secret', 'ws-private-secret'));
+        $this->assertDatabaseCount('service_usage', 0);
+    }
+
+    public function test_design_containers_respect_remaining_credit_and_do_not_reserve_a_join(): void
+    {
+        config(['studio.modal.enabled' => true, 'studio.modal.monthly_seconds' => 2400]);
+        $this->connect('modal');
+        Http::fake([
+            self::ENDPOINT.'/films' => Http::response([], 202),
+            self::ENDPOINT.'/films/*' => Http::response(['state' => 'succeeded', 'seconds' => 24, 'output' => ['ok' => true]]),
+        ]);
+        $draw = fn () => Modal::film($this->brand, ['mode' => 'stills', 'only' => range(1, 13)], [], '', fn () => true, fn () => null, designs: true);
+        $draw();
+        $draw();
+        $posts = Http::recorded(fn (Request $r) => $r->method() === 'POST')->values();
+        $this->assertSame(2, $posts[0][0]['parts']);
+        $this->assertArrayNotHasKey('parts', $posts[1][0]->data());
+        $this->assertSame(48, (int) DB::table('service_usage')->where('service', 'modal')->sum('used'));
+    }
+
+    public function test_expired_modal_preview_never_reserves_or_submits(): void
+    {
+        config(['studio.modal.enabled' => true]);
+        $this->connect('modal');
+        Http::fake();
+        PreviewBudget::start(300);
+        try {
+            Modal::film($this->brand, ['mode' => 'stills'], [], '', fn () => true, fn () => null);
+            $this->fail('Expected the preview deadline to stop submission.');
+        } catch (ServiceFailed $error) {
+            $this->assertSame('preview_timeout', $error->reason);
+        } finally {
+            PreviewBudget::clear();
+        }
+        Http::assertNothingSent();
         $this->assertDatabaseCount('service_usage', 0);
     }
 
@@ -336,6 +374,7 @@ class ExternalServicesTest extends TestCase
         $this->assertDatabaseCount('plan_assets', 0);
         Http::assertSent(fn (Request $r) => $r->method() === 'DELETE' && str_ends_with($r->url(), "/renders/$job"));
         Http::assertSent(fn (Request $r) => str_starts_with($r->url(), self::ENDPOINT) && $r->hasHeader('Modal-Key', 'wk-public-id'));
+        Http::assertSent(fn (Request $r) => $r->method() === 'POST' && ($r['parts'] ?? null) === 8);
     }
 
     public function test_modal_cancellation_failure_and_limits_stop_without_a_local_fallback(): void

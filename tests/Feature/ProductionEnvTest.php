@@ -13,6 +13,7 @@ final class ProductionEnvTest extends TestCase
         foreach ([
             'APP_ENV' => 'production', 'APP_DEBUG' => 'false', 'SESSION_SECURE_COOKIE' => 'true',
             'SESSION_ENCRYPT' => 'true', 'SESSION_HTTP_ONLY' => 'true', 'OUTBOUND_PAUSED' => 'true',
+            'MODAL_GPU_ENABLED' => 'false', 'SCHEDULED_DELIVERY' => 'false', 'YOUTUBE_PUBLIC_RELEASE' => 'false',
             'DB_CONNECTION' => 'pgsql', 'APP_KEY' => '', 'DB_PASSWORD' => '', 'REDIS_PASSWORD' => '',
         ] as $key => $value) {
             self::assertSame($value, $env[$key], $key);

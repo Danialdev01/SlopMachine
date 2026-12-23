@@ -4,6 +4,7 @@ namespace App\Services\Films;
 
 use App\Services\External\ElevenLabs;
 use App\Services\External\Modal;
+use App\Services\External\Services;
 use App\Services\RenderJobs;
 use App\Support\Detached;
 use App\Support\ServiceFailed;
@@ -23,7 +24,7 @@ use Symfony\Component\Process\Process;
  */
 final class FilmWorker
 {
-    private const SECONDS = ['draft' => 1800, 'ask' => 1800, 'preview' => 3600, 'designs' => 3600, 'video' => 11200];
+    private const SECONDS = ['draft' => 1800, 'ask' => 1800, 'preview' => PreviewBudget::SECONDS, 'designs' => PreviewBudget::DESIGN_SECONDS, 'video' => 11200];
 
     /** The running job's progress. One job runs at a time in a worker process. */
     private static ?Progress $p = null;
@@ -112,9 +113,30 @@ final class FilmWorker
         $film = DB::table('films')->find($job->film_id);
         $brand = (object) ['id' => $film->brand_id, 'workspace_id' => $film->workspace_id];
         $active = fn () => DB::table('film_jobs')->where('id', $id)->where('state', 'running')->exists();
+        $change = [];
+        FilmLog::start($job, $film);
         try {
+            if (in_array($kind, ['preview', 'designs'], true)) {
+                PreviewBudget::start(now()->timestamp - Carbon::parse($job->created_at)->timestamp, $kind === 'designs');
+                PreviewBudget::check();
+                $running = $active;
+                $active = static function () use ($running) {
+                    PreviewBudget::check();
+
+                    return $running();
+                };
+            }
             self::$p = new Progress($id, self::steps($kind, $film, json_decode($job->input, true) ?: []));
             self::$p->save(true);
+            // Check the same authenticated endpoint before paying for a scene or narration.
+            if (in_array($kind, ['preview', 'video'], true) && Modal::forFilms($brand)) {
+                self::$p->label('Checking Modal connection');
+                Modal::check(Services::guard($brand, 'modal'));
+                if (! $active()) {
+                    return;
+                }
+                self::$p->label(self::$p->current());
+            }
             $change = match ($kind) {
                 'draft' => self::draft($brand, $film, $id, $active),
                 'ask' => self::ask($brand, $film, $job, $active),
@@ -122,6 +144,7 @@ final class FilmWorker
                 'designs' => self::designs($brand, $film, $job, $active),
                 'video' => self::video($brand, $film, $job, $active),
             };
+            PreviewBudget::check();
             self::$p->finish();
             DB::transaction(function () use ($id, $film, $job, $change) {
                 $done = DB::table('film_jobs')->where('id', $id)->where('state', 'running')->update(['state' => 'succeeded', 'updated_at' => now()]);
@@ -130,11 +153,15 @@ final class FilmWorker
                 }
             });
         } catch (\Throwable $e) {
+            FilmLog::problem($e);
             if (! $e instanceof ServiceFailed) {
                 Log::warning('Film job failed', ['job' => $id, 'kind' => $kind, 'cause' => class_basename($e).': '.$e->getMessage()]);
             }
             DB::table('film_jobs')->where('id', $id)->where('state', 'running')->update(['state' => 'failed', 'updated_at' => now(),
                 'error' => $e instanceof ServiceFailed ? mb_substr($e->getMessage(), 0, 500) : 'This step failed on the server. Try again, or check the server log.']);
+        } finally {
+            PreviewBudget::clear();
+            FilmLog::finish($change);
         }
         self::tidy($film->id);
     }
@@ -155,7 +182,7 @@ final class FilmWorker
             $kind === 'preview' && $explainer && ! self::reusable($film) => ['Writing the scene' => 45, 'Fixing the scene' => 10, 'Drawing the stills' => 45],
             $kind === 'preview' && $explainer => ['Drawing the stills' => 85, 'Fixing the scene' => 15],
             $kind === 'preview' => ['Drawing the stills' => 100],
-            $kind === 'designs' && $explainer && ! self::reusable($film) => ['Writing the scene' => 45, 'Fixing the scene' => 10, 'Drawing the designs' => 45],
+            $kind === 'designs' && $explainer && ! self::designScene($film) => ['Writing the scene' => 45, 'Fixing the scene' => 10, 'Drawing the designs' => 45],
             $kind === 'designs' && $explainer => ['Drawing the designs' => 85, 'Fixing the scene' => 15],
             $kind === 'designs' => ['Drawing the designs' => 100],
             default => ['Recording voices' => ($input['speakers'] ?? null) ? 12 : 0, 'Drawing frames' => 80, 'Finishing' => 8],
@@ -171,7 +198,8 @@ final class FilmWorker
     private static function draft(object $brand, object $film, string $id, callable $active): array
     {
         $images = self::pictures($film);
-        [$plan, $style] = self::written($brand, $film, $id, $active, FilmPrompt::draft($film, count($images)), $images, fn (string $reply) => self::read($film, $reply), 'draft', 'Researching and writing');
+        $prompt = $film->template === Orbital::ID ? Orbital::prompt($film, count($images)) : FilmPrompt::draft($film, count($images));
+        [$plan, $style] = self::written($brand, $film, $id, $active, $prompt, $images, fn (string $reply) => self::read($film, $reply), 'draft', 'Researching and writing');
 
         return self::planned($film, $plan) + ($style ? ['style' => $style] : []);
     }
@@ -184,6 +212,9 @@ final class FilmWorker
     public static function read(object $film, string $reply): array
     {
         $data = FilmContract::json($reply);
+        if ($film->template === Orbital::ID) {
+            return [Orbital::check(['language' => $film->language] + $data), null];
+        }
 
         return [FilmContract::check($data), Styles::picked($data, $film)];
     }
@@ -197,6 +228,12 @@ final class FilmWorker
             return self::voices($brand, $film, $job, $active);
         }
         $target = $input['target'] ?? null;
+        if ($task !== 'idea' && Orbital::is(json_decode((string) $film->plan, true))) {
+            $plan = self::written($brand, $film, $job->id, $active, Orbital::ask($film, $task, $wish), [],
+                fn (string $reply) => Orbital::apply(json_decode($film->plan, true), $task, $reply), $task, FilmRevision::TASKS[$task]);
+
+            return FilmRevision::replaced($film, $plan);
+        }
         $images = in_array($task, ['idea', 'script', 'look'], true) ? self::pictures($film) : [];
         $result = self::written($brand, $film, $job->id, $active, FilmPrompt::ask($film, $task, $wish, $only, count($images), $target), $images,
             fn (string $reply) => $task === 'idea' ? FilmRevision::idea($reply, $film) : FilmRevision::apply(json_decode($film->plan, true), $task, $reply, $only, $target), $task, FilmRevision::TASKS[$task]);
@@ -251,10 +288,25 @@ final class FilmWorker
         return is_array($scene) && ($scene['version'] ?? null) === (int) $film->version && ($scene['style'] ?? null) === $film->style && is_string($scene['code'] ?? null) ? $scene : null;
     }
 
+    /** Only bespoke drawing modules can supply a custom sheet. */
+    private static function designScene(object $film): ?array
+    {
+        $scene = self::reusable($film);
+
+        return self::customModule($scene['code'] ?? null) ? $scene : null;
+    }
+
+    private static function customModule(?string $code): bool
+    {
+        return $code && $code !== Explainer::fallback() && ! ScenePlanner::compact($code) && ! str_starts_with($code, 'const dossier = ');
+    }
+
     /** The last scene written for this film, whatever its version: the base for the next one. */
     private static function lastScene(object $film): ?string
     {
-        return json_decode((string) $film->scene, true)['code'] ?? json_decode((string) $film->designs, true)['scene']['code'] ?? null;
+        $code = json_decode((string) $film->scene, true)['code'] ?? json_decode((string) $film->designs, true)['scene']['code'] ?? null;
+
+        return self::customModule($code) ? $code : null;
     }
 
     /** A short name for the scene that drew a picture, so a picture from an older scene is redrawn. */
@@ -286,6 +338,18 @@ final class FilmWorker
             return $image && $image['digest'] === Films::designDigest($film, $plan, $item['kind'], $item['id']) && ($image['scene'] ?? null) === $scene
                 && is_file(Films::folder($film->id).'/'.$image['file']) ? $image : null;
         }, $items));
+        $scene = $explainer ? self::designScene($film) : null;
+        $native = ! $explainer;
+        if (($native || $scene) && count($kept(self::sceneId($scene['code'] ?? null))) === count($items)) {
+            return ['designs' => $film->designs];
+        }
+        if (Modal::forFilms($brand)) {
+            self::$p->label('Checking Modal connection');
+            Modal::check(Services::guard($brand, 'modal'));
+            if (! $active()) {
+                throw new ServiceFailed('cancelled', 'Cancelled.');
+            }
+        }
         $merge = function (array $keep, string $dir, array $out, ?string $scene) use ($film, $plan, $items) {
             $drawn = array_column($out['files'] ?? [], null, 'shot');
             $images = [];
@@ -296,18 +360,28 @@ final class FilmWorker
 
             return $images;
         };
-        if (! $explainer) {
+        if (Orbital::is($plan)) {
+            // The fixed cast, each drawn from the film at its moment, with this film's words.
             self::$p->step('Drawing the designs');
             $keep = $kept(null);
             $draw = array_values(array_diff(array_keys($items), array_keys($keep)));
-            $images = $draw ? self::render($film, ['mode' => 'stills', 'film' => $sheet, 'only' => $draw], $job->id, self::SECONDS['designs'], [], $active,
+            $images = $draw ? self::render($film, ['mode' => 'stills', 'film' => $plan, 'only' => $draw] + Orbital::request($plan, array_column(Orbital::SHEET, 'at')), $job->id, self::SECONDS['designs'], [], $active,
                 fn (string $dir, array $out) => $merge($keep, $dir, $out, null)) : array_values($keep);
 
             return ['designs' => json_encode(['images' => $images], JSON_THROW_ON_ERROR)];
         }
-        $scene = self::reusable($film);
+        if ($native) {
+            self::$p->step('Drawing the designs');
+            $keep = $kept(null);
+            $draw = array_values(array_diff(array_keys($items), array_keys($keep)));
+            // A design is a reference picture: no spoken captions over it. Older workers ignore the flag.
+            $images = $draw ? self::render($film, ['mode' => 'stills', 'film' => $sheet, 'only' => $draw, 'captions' => false], $job->id, self::SECONDS['designs'], [], $active,
+                fn (string $dir, array $out) => $merge($keep, $dir, $out, null)) : array_values($keep);
+
+            return ['designs' => json_encode(['images' => $images], JSON_THROW_ON_ERROR)];
+        }
         $names = array_map(fn ($i) => ['kind' => $i['kind'], 'id' => $i['id'], 'name' => $i['name']], $items);
-        [$images, $code] = self::drawScene($brand, $film, $job, $active, Explainer::prompt($film, $plan, self::lastScene($film)), $scene['code'] ?? null, 'Writing the scene', 'scene',
+        [$images, $code] = self::drawScene($brand, $film, $job, $active, Explainer::prompt($film, $plan, self::lastScene($film), designs: true), $scene['code'] ?? null, 'Writing the scene', 'scene',
             function (string $code, bool $fresh) use ($film, $job, $active, $items, $sheet, $names, $kept, $merge) {
                 $id = self::sceneId($code);
                 $keep = $fresh ? [] : $kept($id);
@@ -317,7 +391,11 @@ final class FilmWorker
                     $job->id, self::SECONDS['designs'], [], $active, fn (string $dir, array $out) => $merge($keep, $dir, $out, $id)) : array_values($keep);
             });
 
-        return ['designs' => json_encode(['images' => $images, 'scene' => ['code' => $code, 'style' => $film->style]], JSON_THROW_ON_ERROR),
+        // Never approve an older set of pictures after replacing its drawing module.
+        $reset = ($film->previews && json_decode($film->previews, true) && (self::reusable($film)['code'] ?? null) !== $code)
+            ? ['previews' => '{}', 'approved' => null] : [];
+
+        return $reset + ['designs' => json_encode(['images' => $images, 'scene' => ['code' => $code, 'style' => $film->style]], JSON_THROW_ON_ERROR),
             'scene' => json_encode(['code' => $code, 'version' => (int) $film->version, 'style' => $film->style], JSON_THROW_ON_ERROR)];
     }
 
@@ -328,7 +406,7 @@ final class FilmWorker
         $out = [];
         foreach (json_decode((string) $film->designs, true)['images'] ?? [] as $image) {
             $path = Films::folder($film->id).'/'.$image['file'];
-            if (count($out) < 6 && is_file($path) && $image['digest'] === Films::designDigest($film, $plan, $image['kind'], $image['id'])) {
+            if (! empty($image['scene']) && count($out) < 6 && is_file($path) && $image['digest'] === Films::designDigest($film, $plan, $image['kind'], $image['id'])) {
                 $out[] = ['path' => $path, 'mime' => 'image/jpeg'];
             }
         }
@@ -347,10 +425,47 @@ final class FilmWorker
         [$expected, $fallback] = self::REPLY[$what] ?? [3000, 60];
         self::$p->expect(self::timing($film, $what), $fallback);
         $started = time();
-        $reply = Writers::write($brand, (string) $film->writer, (string) $film->model, $prompt, $images, $operation, self::$p->writer($active, $expected, $what === 'scene' || $what === 'designs' ? 'lines' : 'characters'));
+        $running = $active;
+        $active = static function () use ($running, $id) {
+            PreviewBudget::check(true);
+            self::lease($id);
+
+            return $running();
+        };
+        PreviewBudget::check(true);
+        // A design writer has its own clock; the drawing clock waits for it.
+        PreviewBudget::writing();
+        self::lease($id, true);
+        try {
+            $reply = Writers::write($brand, (string) $film->writer, (string) $film->model, $prompt, $images, $operation, self::$p->writer($active, $expected, $what === 'scene' || $what === 'designs' ? 'lines' : 'characters'));
+        } catch (\Throwable $e) {
+            // Subscription clients sanitize all process exceptions, including a deadline from the tick. A reply
+            // that did arrive is kept even when it came in just after the deadline.
+            PreviewBudget::written();
+            PreviewBudget::check(true);
+            throw $e;
+        } finally {
+            PreviewBudget::written();
+            self::lease($id, true);
+        }
         Progress::record(self::timing($film, $what), time() - $started);
 
         return $reply;
+    }
+
+    /**
+     * Keep a preview or design job's lease ahead of its budget, so a slow scene writer is not taken for a
+     * lost worker. Checked about every 15 seconds while the writer runs, and when it starts and stops.
+     */
+    private static function lease(string $id, bool $now = false): void
+    {
+        static $last = 0;
+        $seconds = PreviewBudget::leaseSeconds();
+        if ($seconds === null || (! $now && time() - $last < 15)) {
+            return;
+        }
+        $last = time();
+        DB::table('film_jobs')->where('id', $id)->where('state', 'running')->update(['lease_until' => now()->addSeconds($seconds + 60)]);
     }
 
     /** Ask the chosen AI, and once more when $read finds problems in the reply. */
@@ -367,10 +482,12 @@ final class FilmWorker
             if (! $active()) {
                 throw new ServiceFailed('cancelled', 'Cancelled.');
             }
+            FilmLog::event('reply_rejected', ['problems' => $e->problems]);
             self::$p->step('Fixing the reply');
             try {
                 return $read(self::ask1($brand, $film, $id, $active, FilmPrompt::repair($prompt, $reply, $e->problems), [], "film:$id:2", $what));
             } catch (InvalidFilm $again) {
+                FilmLog::event('reply_rejected', ['problems' => $again->problems]);
                 throw new ServiceFailed('film_plan', 'The AI did not return a usable reply. '.implode(' ', array_slice($again->problems, 0, 3)).' Try again or choose another model.');
             }
         }
@@ -386,6 +503,11 @@ final class FilmWorker
     {
         $plan = json_decode($film->plan, true);
         $shots = json_decode($job->input, true)['shots'] ?? array_keys($plan['shots']);
+        if (Orbital::is($plan)) {
+            self::$p->step('Drawing the stills');
+
+            return self::stills($film, $job, $active, $plan, $shots, Orbital::request($plan, Orbital::STILLS));
+        }
         if ($film->template === Explainer::ID) {
             return self::explained($film, $job, $active, $plan, $shots);
         }
@@ -427,14 +549,23 @@ final class FilmWorker
         $brand = (object) ['id' => $film->brand_id, 'workspace_id' => $film->workspace_id];
         $images = $scene ? [] : self::designPictures($film);
         $previews = json_decode($film->previews, true) ?: [];
-        [$change, $code] = self::drawScene($brand, $film, $job, $active, Explainer::prompt($film, $plan, self::lastScene($film), count($images)), $scene['code'] ?? null, 'Writing the scene', 'scene',
-            function (string $code, bool $new) use ($film, $job, $active, $plan, $shots, $previews) {
-                $id = self::sceneId($code);
-                $redraw = $new ? array_keys($plan['shots']) : array_values(array_unique([...$shots, ...array_filter(array_keys($plan['shots']), fn ($i) => ($previews[$i]['scene'] ?? null) !== $id)]));
-                sort($redraw);
+        $draw = function (string $code, bool $new) use ($film, $job, $active, $plan, $shots, $previews) {
+            $id = self::sceneId($code);
+            $redraw = $new ? array_keys($plan['shots']) : array_values(array_unique([...$shots, ...array_filter(array_keys($plan['shots']), fn ($i) => ($previews[$i]['scene'] ?? null) !== $id)]));
+            sort($redraw);
 
-                return self::stills($film, $job, $active, $plan, $redraw, ['backend' => 'explainer', 'scene' => $code]);
-            }, $images);
+            return self::stills($film, $job, $active, $plan, $redraw, ['backend' => 'explainer', 'scene' => $code]);
+        };
+        try {
+            [$change, $code] = self::drawScene($brand, $film, $job, $active, Explainer::prompt($film, $plan, self::lastScene($film), count($images)), $scene['code'] ?? null, 'Writing the scene', 'scene', $draw, $images);
+        } catch (ServiceFailed $e) {
+            if (! in_array($e->reason, ['preview_writer_timeout', 'openai_timeout'], true) || ! $active()) {
+                throw $e;
+            }
+            self::$p->step('Drawing the stills', 'Drawing a caption animation after the writer timed out');
+            $code = Explainer::fallback();
+            $change = $draw($code, true);
+        }
 
         return $change + ['scene' => json_encode(['code' => $code, 'version' => (int) $film->version, 'style' => $film->style], JSON_THROW_ON_ERROR)];
     }
@@ -455,8 +586,14 @@ final class FilmWorker
 
                 return [$draw($code, $fresh), $code];
             } catch (\RuntimeException $e) {
+                FilmLog::event('drawing_failed', ['try' => $try, 'problem' => $e->getMessage()]);
                 if ($e instanceof ServiceFailed) {
-                    throw $e; // Cancelled, blocked or a Modal problem: not the scene's fault.
+                    // Cancelled, out of time, blocked or a Modal problem: not the scene's fault. A new scene is
+                    // kept so the next try draws at once instead of waiting for the writer again.
+                    if ($fresh) {
+                        self::keepScene($film, $job, $code);
+                    }
+                    throw $e;
                 }
                 $problem = trim(preg_replace('/^Renderer stopped:\s*(Error:\s*)?/', '', $e->getMessage()));
                 if (! $active() || $try > self::SCENE_REPAIRS || preg_match('/isolation failed|engine was not found|ran out of memory/i', $problem)) {
@@ -468,18 +605,31 @@ final class FilmWorker
         }
     }
 
+    /** Save a scene the AI wrote for this plan version and style when the job stops before it is drawn. */
+    private static function keepScene(object $film, object $job, string $code): void
+    {
+        if ($code === Explainer::fallback()) {
+            return;
+        }
+        DB::table('films')->where('id', $film->id)->where('version', $job->version)->where('style', $film->style)
+            ->update(['scene' => json_encode(['code' => $code, 'version' => (int) $job->version, 'style' => $film->style], JSON_THROW_ON_ERROR), 'updated_at' => now()]);
+    }
+
     /** Ask the chosen AI for the scene module, and once more when the reply breaks the rules. */
     private static function scene(object $brand, object $film, string $id, callable $active, string $prompt, string $step, int $round, string $what = 'scene', array $images = []): string
     {
         $round === 1 && isset(self::$p->steps()['Writing the scene']) ? self::$p->step('Writing the scene', $step) : self::$p->step('Fixing the scene', $step);
         $reply = self::ask1($brand, $film, $id, $active, $prompt, $images, "film:$id:$what:$round", $what);
+        $parse = fn (string $answer) => ScenePlanner::compact($prompt) ? ScenePlanner::compile($answer, $film) : Explainer::code($answer);
         try {
-            return Explainer::code($reply);
+            return $parse($reply);
         } catch (InvalidFilm $e) {
+            FilmLog::event('reply_rejected', ['problems' => $e->problems]);
             self::$p->step('Fixing the scene', 'Fixing the scene');
             try {
-                return Explainer::code(self::ask1($brand, $film, $id, $active, Explainer::repair($prompt, $reply, implode(' ', $e->problems)), $images, "film:$id:$what:$round:b", $what));
+                return $parse(self::ask1($brand, $film, $id, $active, Explainer::repair($prompt, $reply, implode(' ', $e->problems)), $images, "film:$id:$what:$round:b", $what));
             } catch (InvalidFilm $again) {
+                FilmLog::event('reply_rejected', ['problems' => $again->problems]);
                 throw new ServiceFailed('film_scene', 'The AI did not return a usable scene. '.implode(' ', array_slice($again->problems, 0, 3)).' Try again or choose another model.');
             }
         }
@@ -512,7 +662,8 @@ final class FilmWorker
         self::$p->step('Drawing frames');
         $cast = array_column($plan['cast'], 'id');
         $request = ['mode' => 'video', 'film' => $plan, 'speakers' => array_map(fn ($s) => ($s['speaker'] ?? 'narrator') === 'narrator' ? 0 : array_search($s['speaker'], $cast, true) + 1, $plan['shots'])]
-            + ($film->template === Explainer::ID ? ['backend' => 'explainer', 'scene' => $scene['code']] : []);
+            + ($film->template === Explainer::ID ? ['backend' => 'explainer', 'scene' => $scene['code']] : [])
+            + (Orbital::is($plan) ? Orbital::request($plan, []) : []);
         if ($voice) {
             $request['voice'] = array_map(fn ($i) => ['shot' => $i, 'file' => "line-$i.mp3"], array_keys($plan['shots']));
         }
@@ -529,33 +680,44 @@ final class FilmWorker
     /** Run workers/film3d in an empty folder with an empty environment, then hand its checked output to $store. */
     private static function render(object $film, array $request, string $id, int $seconds, array $files, callable $active, callable $store): array
     {
-        $explainer = ($request['backend'] ?? null) === 'explainer';
+        $backend = $request['backend'] ?? '3d';
         $brand = (object) ['id' => $film->brand_id, 'workspace_id' => $film->workspace_id];
         $modal = Modal::forFilms($brand);
         // On Modal the engine and kit come from the deployed image, so this server needs neither.
-        if (! $modal && ($reason = $explainer ? Explainer::reason() : SkillKit::reason())) {
-            throw new ServiceFailed('film_template', $reason);
+        if (! $modal && ($reason = match ($backend) {
+            'explainer' => Explainer::reason(), Orbital::ID => Orbital::reason(), default => SkillKit::reason()
+        })) {
+            throw new ServiceFailed('film_template', 'Drawing stopped. '.$reason);
         }
         $dir = storage_path('app/private/film-'.Str::uuid());
         File::makeDirectory($dir, 0700, true);
         try {
             $request += ['width' => 1080, 'height' => 1920, 'fps' => 30];
+            FilmLog::rendering($request, $files, $modal ? 'modal' : 'server');
             if ($modal) {
                 self::$p->label(self::$p->current().' on Modal');
-                $out = Modal::film($brand, $request + ['kit' => '/opt/studio/kit'], $files, $dir, $active, fn (int $done, int $total, string $step) => self::drawn($done, $total, $step));
+                $out = Modal::film($brand, $request + ['kit' => '/opt/studio/kit'], $files, $dir, $active, fn (int $done, int $total, string $step) => self::drawn($done, $total, $step), designs: PreviewBudget::isDesign());
                 if ($out === null) {
                     throw new ServiceFailed('cancelled', 'Cancelled.');
                 }
 
-                return $store($dir, $out);
+                FilmLog::outputs($dir);
+                $kept = $store($dir, $out);
+                FilmLog::rendered();
+
+                return $kept;
             }
             foreach ($files as $name => $bytes) {
                 file_put_contents("$dir/$name", $bytes);
             }
             // This server: as many browsers as it can feed, and long 3D films drawn smaller so they end in time.
             $request += ['browsers' => self::browsers()] + ($request['mode'] === 'video' ? ['small' => true] : []);
+            PreviewBudget::check();
+            $seconds = min($seconds, PreviewBudget::remaining());
             $process = new Process(['/usr/bin/python3', '-I', config('films.worker')], $dir, array_fill_keys(array_keys(getenv()), false),
-                json_encode($request + ['kit' => realpath($explainer ? Explainer::root() : SkillKit::source())], JSON_THROW_ON_ERROR), $seconds);
+                json_encode($request + ['kit' => realpath(match ($backend) {
+                    'explainer' => Explainer::root(), Orbital::ID => Orbital::kit(), default => SkillKit::source()
+                })], JSON_THROW_ON_ERROR), $seconds);
             try {
                 $process->start();
                 $seen = '';
@@ -575,14 +737,24 @@ final class FilmWorker
                 if ($process->isRunning()) {
                     $process->stop(3);
                 }
+                $process->isStarted() && FilmLog::report(null, $process->getErrorOutput());
             }
             if (! $process->isSuccessful()) {
                 preg_match('/^\w*Error\b.*$/m', $process->getErrorOutput(), $found);
                 throw new \RuntimeException('Renderer stopped: '.mb_substr($found[0] ?? 'exit '.$process->getExitCode(), 0, 300));
             }
             $lines = explode("\n", trim($process->getOutput()));
+            $out = json_decode(end($lines), true, 16, JSON_THROW_ON_ERROR);
+            FilmLog::report($out);
+            FilmLog::outputs($dir);
+            $kept = $store($dir, $out);
+            FilmLog::rendered();
 
-            return $store($dir, json_decode(end($lines), true, 16, JSON_THROW_ON_ERROR));
+            return $kept;
+        } catch (\Throwable $e) {
+            FilmLog::outputs($dir);
+            FilmLog::rendered($e);
+            throw $e;
         } finally {
             File::deleteDirectory($dir);
         }
@@ -632,15 +804,14 @@ final class FilmWorker
         $unit === '' ? $p->label(ucfirst(FilmContract::text($step, 40)) ?: $p->current()) : $p->count($done, $total, number_format($done).' of '.number_format($total)." $unit");
     }
 
-    /** Delete files no saved field points to any more. */
+    /** Take files no saved field points to any more out of the film. FilmLog keeps them. */
     private static function tidy(string $id): void
     {
         $film = DB::table('films')->find($id);
-        $video = json_decode((string) $film?->video, true) ?: [];
-        $designs = array_column(json_decode((string) $film?->designs, true)['images'] ?? [], 'file');
-        $used = $film ? [...array_column(json_decode($film->images, true), 'file'), ...array_column(json_decode($film->previews, true) ?: [], 'file'), ...$designs, $video['file'] ?? '', $video['cover'] ?? ''] : [];
+        $used = $film ? Films::assets($film) : [];
         foreach (is_dir(Films::folder($id)) ? File::files(Films::folder($id)) : [] as $file) {
             if (! in_array($file->getFilename(), $used, true)) {
+                FilmLog::retain($id, [$file->getPathname()]);
                 File::delete($file->getPathname());
             }
         }

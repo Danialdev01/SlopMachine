@@ -1,0 +1,4 @@
+interface:
+  display_name: "Orbital"
+  short_description: "Remix the five televisions and the astronaut in Orbital"
+  default_prompt: "Use $orbital to make a short space film with my own words."

@@ -40,15 +40,16 @@ FILM_ROOT = Path("/opt/studio")
 FILM_FILE = re.compile(r"shot-[0-9]{1,2}\.jpg|film\.mp4|cover\.jpg")
 VOICE_FILE = re.compile(r"line-[0-9]{1,3}\.mp3")
 FILM_SECONDS = {"stills": 1200, "video": 7200}
-# A video is drawn by up to four containers at once, then joined. Parts hand their files over in the job's parts folder.
+# A video is drawn by up to eight containers at once, then joined. Parts hand their files over in the job's parts folder.
 PART_FILE = re.compile(r"part-[0-9]{3}\.mp4|cover\.jpg")
 FILM_CPUS = 8
 SPLIT_SHORT = 20  # estimated seconds under which two containers are enough
-FILM_KITS = {"explainer": FILM_ROOT / "explainer", "3d": FILM_ROOT / "kit"}
+FILM_KITS = {"explainer": FILM_ROOT / "explainer", "3d": FILM_ROOT / "kit", "orbital": FILM_ROOT / "orbital"}
 ENGINE = Path(os.environ.get("EXPLAINER_ROOT") or PROJECT / "storage/app/explainer-video")
 KIT = Path(os.environ.get("FILM_3D_KIT") or PROJECT / "docs/external/master-animated-shorts") / "references/source/src"
+ORBITAL = Path(os.environ.get("ORBITAL_KIT") or PROJECT / "docs/external/orbital") / "assets"
 if modal.is_local():
-    FILM_BACKENDS = ",".join(name for name, ok in [("explainer", (ENGINE / "core/runtime/stage.js").is_file()), ("3d", (KIT / "draw.ts").is_file())] if ok)
+    FILM_BACKENDS = ",".join(name for name, ok in [("explainer", (ENGINE / "core/runtime/stage.js").is_file()), ("3d", (KIT / "draw.ts").is_file()), ("orbital", (ORBITAL / "film.js").is_file())] if ok)
 else:
     FILM_BACKENDS = os.environ.get("FILM_BACKENDS", "")
 
@@ -92,6 +93,9 @@ if modal.is_local() and "explainer" in FILM_BACKENDS.split(","):
         f"cd {FILM_KITS['explainer']} && npm ci --ignore-scripts --no-audit --no-fund")
 if modal.is_local() and "3d" in FILM_BACKENDS.split(","):
     film_image = film_image.add_local_dir(KIT, str(FILM_KITS["3d"]), copy=True)
+if modal.is_local() and "orbital" in FILM_BACKENDS.split(","):
+    # The worker bundles film.js with its own three.js; the offline preview and the kit's own scripts are not needed.
+    film_image = film_image.add_local_dir(ORBITAL, str(FILM_KITS["orbital"]), copy=True, ignore=["Preview.html", "player.html", "node_modules", "package*.json", "*.mjs", "*.py"])
 
 
 def build_version(compiler: Path) -> str:
@@ -99,21 +103,45 @@ def build_version(compiler: Path) -> str:
     return re.search(r"export const BUILD='([^']+)'", compiler.read_text())[1]
 
 
-def run_worker(folder: Path, worker: Path, node: str = "/usr/local/bin/node") -> dict:
+def run_worker(folder: Path, worker: Path, node: str = "/usr/local/bin/node", index=None, count=1) -> dict:
     """Render folder/request.json. Keeps only the files named in the contract."""
     request = (folder / "request.json").read_bytes()
-    (folder / "request.json").unlink()  # Holds the signing key.
+    env = {}
+    if count > 1:
+        env = {"HF_PART_COUNT": str(count), "HF_PART_INDEX": str(index)}
+    drawing = count > 1 and index != "join"
+    if not drawing:
+        (folder / "request.json").unlink()  # Only the final encoder signs the report.
     started = time.monotonic()
     with tempfile.TemporaryDirectory() as scratch:
-        process = subprocess.run(
-            [node, "--max-old-space-size=1024", str(worker / "src" / "render.mjs")],
-            cwd=scratch, input=request, capture_output=True, timeout=SECONDS - 30,
-            env={"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": scratch, "TMPDIR": scratch, "LANG": "C.UTF-8", "TZ": "UTC"},
-        )
+        if index == "join":
+            for i in range(count):
+                name = f"hf-{i}.bin"
+                shutil.copyfile(folder / name, Path(scratch) / name)
+        # A stalled Chromium compositor can recover in a fresh browser. Never extend the reservation.
+        for attempt in range(2):
+            remaining = SECONDS - 30 - (time.monotonic() - started)
+            if remaining <= 0:
+                raise TimeoutError("HyperFrames worker deadline exceeded")
+            process = subprocess.run(
+                [node, "--max-old-space-size=1024", str(worker / "src" / "render.mjs")],
+                cwd=scratch, input=request, capture_output=True, timeout=remaining,
+                env={"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": scratch, "TMPDIR": scratch, "LANG": "C.UTF-8", "TZ": "UTC", **env},
+            )
+            if (attempt or not drawing or process.returncode == 0
+                    or b"Page.captureScreenshot timed out" not in process.stderr
+                    or time.monotonic() - started >= SECONDS - 90):
+                break
+            print(f"Retrying HyperFrames part {index} after a Chromium capture timeout")
+            (Path(scratch) / f"hf-{index}.bin").unlink(missing_ok=True)
         seconds = round(time.monotonic() - started, 1)
         if process.returncode != 0:
             print(process.stderr.decode("utf-8", "replace")[-4000:])  # Visible only in the owner's Modal logs.
             return {"state": "failed", "seconds": seconds}
+        if drawing:
+            name = f"hf-{index}.bin"
+            shutil.copyfile(Path(scratch) / name, folder / name)
+            return {"state": "succeeded", "seconds": seconds}
         files = []
         for path in sorted(Path(scratch).iterdir()):
             if FILE.fullmatch(path.name) and path.is_file() and not path.is_symlink() and path.stat().st_size <= MAX_FILE:
@@ -123,15 +151,37 @@ def run_worker(folder: Path, worker: Path, node: str = "/usr/local/bin/node") ->
 
 
 def split_count(request: dict) -> int:
-    """Containers for one film request: 1 for stills and one-shot films, 2 for short films, else 4."""
+    """Older clients retain their original split policy."""
+    if request.get("mode") == "stills":
+        only = request.get("only")
+        if not isinstance(only, list):
+            return 1
+        return min(request.get("parts", 1), 8, max(1, len(only)))
     shots = (request.get("film") or {}).get("shots") or []
-    if request.get("mode") != "video" or len(shots) < 2:
+    if request.get("mode") != "video" or not shots:
+        return 1
+    if "parts" in request:
+        return request["parts"]
+    if len(shots) < 2 or request.get("backend") == "orbital":
         return 1
     seconds = sum(len(str(s.get("line", ""))) for s in shots if isinstance(s, dict)) / 15  # about 15 characters a second spoken
     return 2 if seconds < SPLIT_SHORT else 4
 
 
-def run_film(folder: Path, root: Path, kits: dict, node: str = "/usr/local/bin/node", save=lambda: None, mode: str | None = None, part: tuple | None = None) -> dict:
+gpu_image = film_image.apt_install(
+    "libglvnd0", "libgl1", "libegl1", "libgles2", "libvulkan1", "vulkan-tools", "libx11-6"
+).env({"NVIDIA_DRIVER_CAPABILITIES": "compute,utility,graphics,video,display"})
+
+
+def film_env(hardware):
+    if hardware == "cpu":
+        return {}
+    keys = ("LD_LIBRARY_PATH", "NVIDIA_DRIVER_CAPABILITIES", "NVIDIA_VISIBLE_DEVICES",
+            "CUDA_VISIBLE_DEVICES", "VK_ICD_FILENAMES", "VK_DRIVER_FILES", "__EGL_VENDOR_LIBRARY_FILENAMES")
+    return {"FILM_GPU": hardware, **{key: os.environ[key] for key in keys if key in os.environ}}
+
+
+def run_film(folder: Path, root: Path, kits: dict, node: str = "/usr/local/bin/node", save=lambda: None, mode: str | None = None, part: tuple | None = None, hardware="cpu", limit=None) -> dict:
     """Draw folder/request.json with workers/film3d. Copies progress to the folder as it changes and keeps only contract files.
 
     `mode` "video-part" with `part` (index, count) draws one share of a video into folder/parts; "video-join" joins those parts.
@@ -139,18 +189,24 @@ def run_film(folder: Path, root: Path, kits: dict, node: str = "/usr/local/bin/n
     request = json.loads((folder / "request.json").read_bytes())
     if mode:
         request["mode"] = mode
-    if part:
+    if part and mode == "stills":
+        # Keep the full timeline and sheet, partition just the original shot indices.
+        request["only"] = request["only"][part[0]::part[1]]
+    elif part:
         request["part"] = {"index": part[0], "count": part[1]}
     backend, mode = request.get("backend") or "3d", request.get("mode")
     kit = kits.get(backend)
     base = str(mode).split("-")[0]
     if base not in FILM_SECONDS or not kit or not Path(kit).is_dir():
-        return {"state": "failed", "seconds": 0, "error": f"This Modal app cannot draw the {backend} template. Deploy workers/modal/app.py again from a server that has it."}
+        return {"hardware": hardware, "state": "failed", "seconds": 0, "error": f"This Modal app cannot draw the {backend} template. Deploy workers/modal/app.py again from a server that has it."}
     request["kit"] = str(kit)
-    request.setdefault("browsers", max(1, FILM_CPUS // 3))  # SwiftShader uses several cores per browser
+    request.pop("parts", None)
+    request["browsers"] = 4 if base == "stills" else max(1, FILM_CPUS // 3)  # SwiftShader uses several cores per browser
     request.pop("small", None)
     shared = folder / "parts"
     out_folder, keep, progress_name = (shared, PART_FILE, f"progress-{part[0]}.json") if mode == "video-part" else (folder, FILM_FILE, "progress.json")
+    if part and mode == "stills":
+        progress_name = f"progress-{part[0]}.json"
     started = time.monotonic()
     with tempfile.TemporaryDirectory() as scratch:
         os.chmod(scratch, 0o700)
@@ -163,7 +219,7 @@ def run_film(folder: Path, root: Path, kits: dict, node: str = "/usr/local/bin/n
         process = subprocess.Popen(
             [node, "--max-old-space-size=2048", str(root / "workers/film3d/src/render.mjs")], cwd=scratch,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            env={"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": scratch, "TMPDIR": scratch, "LANG": "C.UTF-8", "TZ": "UTC"},
+            env={"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": scratch, "TMPDIR": scratch, "LANG": "C.UTF-8", "TZ": "UTC", **film_env(hardware)},
         )
         out = {}
         reader = threading.Thread(target=lambda: out.update(zip(("stdout", "stderr"), process.communicate(json.dumps(request).encode()))), daemon=True)
@@ -180,14 +236,14 @@ def run_film(folder: Path, root: Path, kits: dict, node: str = "/usr/local/bin/n
                 seen = text
                 (folder / progress_name).write_bytes(text)
                 save()
-            if time.monotonic() - started > FILM_SECONDS[base] - 60:
+            if time.monotonic() - started > (limit or FILM_SECONDS[base]) - 60:
                 process.kill()
         seconds = round(time.monotonic() - started, 1)
         if process.returncode != 0:
             errors = [line for line in out.get("stderr", b"").decode("utf-8", "replace").splitlines() if line.startswith("Error")]
             print(out.get("stderr", b"").decode("utf-8", "replace")[-4000:])
             message = errors[-1][6:].strip() if errors else ("The render took too long." if process.returncode < 0 else f"The renderer stopped ({process.returncode}).")
-            return {"state": "failed", "seconds": seconds, "error": message[:300]}
+            return {"hardware": hardware, "state": "failed", "seconds": seconds, "error": message[:300], "log": out.get("stderr", b"").decode("utf-8", "replace")[-20000:]}
         result = json.loads(out["stdout"].decode().strip().splitlines()[-1])
         files = []
         out_folder.mkdir(mode=0o700, exist_ok=True)
@@ -195,11 +251,17 @@ def run_film(folder: Path, root: Path, kits: dict, node: str = "/usr/local/bin/n
             if keep.fullmatch(path.name) and path.is_file() and not path.is_symlink() and path.stat().st_size <= MAX_FILE * 4:
                 shutil.copyfile(path, out_folder / path.name)
                 files.append(path.name)
-    return {"state": "succeeded", "seconds": seconds, "files": files, "output": result}
+    return {"hardware": hardware, "state": "succeeded", "seconds": seconds, "files": files, "output": result}
+
+
+def containers(results: list, name: str = "") -> list:
+    """How long each container drew, so the studio's film log can show which one held up the film."""
+    return [{"part": name or i, "state": r.get("state") if r else "stopped", "seconds": r.get("seconds") if r else None,
+             "performance": (r.get("output") or {}).get("performance") if r else None} for i, r in enumerate(results)]
 
 
 def split_poll(entry: dict, result, spawn_join, cancel, save) -> dict | None:
-    """Advance a split video. `result(call)` is a finished call's report or None while it runs.
+    """Advance a split film job. Stills return a combined manifest directly. `result(call)` is a finished call's report or None while it runs.
 
     When every part has succeeded the join starts; its report comes back with every container's seconds added up.
     A failed part stops the others and fails the video with its error.
@@ -212,16 +274,22 @@ def split_poll(entry: dict, result, spawn_join, cancel, save) -> dict | None:
             for call, r in zip(entry["parts"], results):
                 if r is None:
                     cancel(call)
-            return {**failed, "seconds": round(spent, 1)}
+            return {**failed, "containers": containers(results), "seconds": round(spent, 1), "uncertain": any(r is None or r.get("uncertain") for r in results)}
         if any(r is None for r in results):
             return None
+        if entry.get("stills"):
+            files = sorted((f for r in results for f in r["output"]["files"]), key=lambda f: f["shot"])
+            return {"hardware": "cpu", "state": "succeeded", "seconds": round(spent, 1),
+                    "files": sorted(name for r in results for name in r["files"]),
+                    "output": {"ok": True, "files": files}, "containers": containers(results)}
+        entry["containers"] = containers(results)
         entry["seconds"], entry["join"] = spent, spawn_join()
         save(entry)
         return None
     report = result(entry["join"])
     if report is None:
         return None
-    return {**report, "seconds": round(float(report.get("seconds") or 0) + float(entry.get("seconds") or 0), 1)}
+    return {**report, "containers": [*entry.get("containers", []), *containers([report], "join")], "hardware": "cpu", "seconds": round(float(report.get("seconds") or 0) + float(entry.get("seconds") or 0), 1)}
 
 
 def merged_progress(folder: Path):
@@ -240,6 +308,8 @@ def merged_progress(folder: Path):
         found = True
         if p.get("step") == "frames":
             done, total = done + int(p.get("done") or 0), total + int(p.get("total") or 0)
+    if found and (folder / "still-count").exists():
+        total = int((folder / "still-count").read_text())
     return {"done": done, "total": total, "step": "frames"} if found else None
 
 
@@ -262,7 +332,7 @@ def build_api(store: Path, build: str, backend):
 
     @api.get("/health")
     def health():
-        return {"ok": True, "build": build, "films": [b for b in os.environ.get("FILM_BACKENDS", "").split(",") if b]}
+        return {"ok": True, "build": build, "max_parts": {"stills": 8, "video": 8, "hyperframes": 8}, "films": [b for b in os.environ.get("FILM_BACKENDS", "").split(",") if b]}
 
     @api.post("/films")
     async def submit_film(request: Request):
@@ -274,8 +344,15 @@ def build_api(store: Path, build: str, backend):
         try:
             body = json.loads(raw)
             job, film, voices = body["job"], body["request"], body.get("voices") or {}
-            valid = (set(body) <= {"job", "request", "voices"} and JOB.fullmatch(job) and isinstance(film, dict)
+            hardware = body.get("hardware", "cpu")
+            valid = (hardware in ("cpu", "L4", "T4") and (hardware == "cpu" or body.get("parts", 1) == 1)
+                     and set(body) <= {"job", "request", "voices", "parts", "hardware"} and type(body.get("parts", 1)) is int
+                     and 1 <= body.get("parts", 1) <= 8 and JOB.fullmatch(job) and isinstance(film, dict)
                      and film.get("mode") in FILM_SECONDS and isinstance(voices, dict) and all(VOICE_FILE.fullmatch(n) for n in voices))
+            if valid and film["mode"] == "stills" and body.get("parts", 1) > 1:
+                only = film.get("only")
+                valid = (isinstance(only, list) and 2 <= body["parts"] <= min(8, len(only))
+                         and all(type(i) is int and i >= 0 for i in only) and len(set(only)) == len(only))
         except (ValueError, KeyError, TypeError):
             valid = None
         if not valid:
@@ -284,10 +361,15 @@ def build_api(store: Path, build: str, backend):
             import base64
             folder = store / job
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            film.pop("parts", None)
+            if "parts" in body:
+                film["parts"] = body["parts"]
             (folder / "request.json").write_text(json.dumps(film))
+            if film["mode"] == "stills" and split_count(film) > 1:
+                (folder / "still-count").write_text(str(len(film["only"])))
             for name, data in voices.items():
                 (folder / name).write_bytes(base64.b64decode(data, validate=True))
-            backend.start(job, "film")
+            backend.start(job, "film" if hardware == "cpu" else hardware)
         return JSONResponse({"id": job}, 202)
 
     @api.get("/films/{job}")
@@ -327,7 +409,8 @@ def build_api(store: Path, build: str, backend):
         try:
             body = json.loads(raw)
             manifest, job = body["manifest"], body["manifest"]["job"]
-            valid = set(body) <= {"manifest", "secret", "cache"} and isinstance(body["secret"], str) and JOB.fullmatch(job)
+            valid = (set(body) <= {"manifest", "secret", "cache", "parts"} and isinstance(body["secret"], str)
+                     and type(body.get("parts", 1)) is int and 1 <= body.get("parts", 1) <= 8 and JOB.fullmatch(job))
         except (ValueError, KeyError, TypeError):
             valid = None
         if not valid:
@@ -368,11 +451,11 @@ def build_api(store: Path, build: str, backend):
     return api
 
 
-@app.function(image=worker_image, cpu=4.0, memory=4096, timeout=SECONDS, retries=0, max_containers=2,
+@app.function(image=worker_image, cpu=4.0, memory=4096, timeout=SECONDS, retries=0, max_containers=8,
               block_network=True, single_use_containers=True, volumes={str(STORE): volume})
-def render(job: str) -> dict:
+def render(job: str, index=None, count=1) -> dict:
     volume.reload()
-    result = run_worker(STORE / job, REMOTE_WORKER)
+    result = run_worker(STORE / job, REMOTE_WORKER, index=index, count=count)
     volume.commit()
     return result
 
@@ -386,12 +469,21 @@ def film(job: str) -> dict:
     return result
 
 
-@app.function(image=film_image, cpu=float(FILM_CPUS), memory=16384, timeout=FILM_SECONDS["video"], retries=0, max_containers=8,
+@app.function(image=film_image, cpu=float(FILM_CPUS), memory=16384, timeout=FILM_SECONDS["stills"], retries=0, max_containers=8,
+              block_network=True, single_use_containers=True, volumes={str(STORE): volume})
+def still_part(job: str, index: int, count: int) -> dict:
+    volume.reload()
+    result = run_film(STORE / job, FILM_ROOT, FILM_KITS, save=volume.commit, mode="stills", part=(index, count))
+    volume.commit()
+    return result
+
+
+@app.function(image=film_image, cpu=float(FILM_CPUS), memory=16384, timeout=1800, retries=0, max_containers=8,
               block_network=True, single_use_containers=True, volumes={str(STORE): volume})
 def film_part(job: str, index: int, count: int) -> dict:
     """One share of a split video. The web function starts the parts and the join; these containers stay offline."""
     volume.reload()
-    result = run_film(STORE / job, FILM_ROOT, FILM_KITS, save=volume.commit, mode="video-part", part=(index, count))
+    result = run_film(STORE / job, FILM_ROOT, FILM_KITS, save=volume.commit, mode="video-part", part=(index, count), limit=1800)
     volume.commit()
     return result
 
@@ -403,6 +495,30 @@ def film_join(job: str, count: int) -> dict:
     result = run_film(STORE / job, FILM_ROOT, FILM_KITS, save=volume.commit, mode="video-join", part=(0, count))
     volume.commit()
     return result
+
+
+GPU_OPTIONS = dict(image=gpu_image, cpu=8.0, memory=16384, startup_timeout=120, timeout=1200,
+                   retries=0, max_containers=1, block_network=True, single_use_containers=True)
+
+
+def gpu_film(job, hardware):
+    started = time.monotonic()
+    volume.reload()
+    report = run_film(STORE / job, FILM_ROOT, FILM_KITS, save=volume.commit, hardware=hardware, limit=1200)
+    volume.commit()
+    report["seconds"] = round(time.monotonic() - started, 1)
+    print(json.dumps({key: report[key] for key in ("hardware", "seconds", "state")}))
+    return report
+
+
+@app.function(gpu="L4", volumes={str(STORE): volume}, **GPU_OPTIONS)
+def film_l4(job: str):
+    return gpu_film(job, "L4")
+
+
+@app.function(gpu="T4", volumes={str(STORE): volume}, **GPU_OPTIONS)
+def film_t4(job: str):
+    return gpu_film(job, "T4")
 
 
 class ModalBackend:
@@ -418,10 +534,26 @@ class ModalBackend:
     def start(self, job, kind="render"):
         sweep(STORE, time.time())
         self.commit()
-        if kind == "film":
-            count = split_count(json.loads((STORE / job / "request.json").read_text()))
+        if kind in ("L4", "T4"):
+            worker = film_l4 if kind == "L4" else film_t4
+            calls.put(job, worker.spawn(job).object_id)
+            return
+        if kind in ("film", "render"):
+            request = json.loads((STORE / job / "request.json").read_text())
+            signed = kind == "render"
+            count = request.get("parts", 1) if signed else split_count(request)
             if count > 1:
-                calls.put(job, {"parts": [film_part.spawn(job, i, count).object_id for i in range(count)], "join": None, "seconds": 0})
+                stills = not signed and request["mode"] == "stills"
+                worker = render if signed else (still_part if stills else film_part)
+                parts = []
+                try:
+                    for i in range(count):
+                        parts.append(worker.spawn(job, i, count).object_id)
+                    calls.put(job, {"parts": parts, "signed": signed, "stills": stills, "join": None, "seconds": 0})
+                except Exception:
+                    for call in parts:
+                        self.stop(job, call)
+                    raise
                 return
         calls.put(job, (film if kind == "film" else render).spawn(job).object_id)
 
@@ -433,12 +565,15 @@ class ModalBackend:
             return None
         except Exception as problem:  # Timed out, crashed, cancelled or expired.
             print(f"Render {job} ended: {type(problem).__name__}")
-            return {"state": "failed", "seconds": SECONDS, "error": "The Modal job stopped before it finished."}
+            return {"state": "failed", "uncertain": True, "seconds": SECONDS, "error": "The Modal job stopped before it finished."}
 
     def poll(self, job):
         entry = calls.get(job)
         if isinstance(entry, dict):
-            return split_poll(entry, lambda call: self.result(job, call), lambda: film_join.spawn(job, len(entry["parts"])).object_id,
+            def join():
+                count = len(entry["parts"])
+                return (render.spawn(job, "join", count) if entry.get("signed") else film_join.spawn(job, count)).object_id
+            return split_poll(entry, lambda call: self.result(job, call), join,
                               lambda call: self.stop(job, call), lambda changed: calls.put(job, changed))
         return self.result(job, entry)
 

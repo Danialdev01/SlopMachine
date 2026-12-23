@@ -9,9 +9,13 @@ use App\Services\Films\FilmRevision;
 use App\Services\Films\Films;
 use App\Services\Films\FilmWorker;
 use App\Services\Films\InvalidFilm;
+use App\Services\Films\PreviewBudget;
 use App\Services\Films\Progress;
+use App\Services\Films\Writers;
 use App\Services\OwnerProvisioner;
+use App\Services\Rendering\HyperFrames;
 use App\Services\Spend;
+use App\Support\ServiceFailed;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Http\UploadedFile;
@@ -390,6 +394,279 @@ class FilmTest extends TestCase
         return [implode("\n", array_column(array_filter($content, fn ($c) => $c['type'] === 'text'), 'text')), count(array_filter($content, fn ($c) => $c['type'] === 'image'))];
     }
 
+    public function test_preview_deadline_saves_one_fallback_for_stills_and_video(): void
+    {
+        $ai = $this->ai($this->sceneReply('UNUSED'));
+        $id = $this->drafted();
+        $cli = "$this->root/claude";
+        file_put_contents($cli, str_replace('readfile(', 'sleep(20); readfile(', file_get_contents($cli)));
+        config(['films.explainer' => $this->engine(), 'films.preview_writer_seconds' => 1]);
+        $this->post("/v1/films/$id/idea", $this->idea(['style' => 'stick-qa-history'] + $ai))->assertSessionHasNoErrors();
+        $this->post("/v1/films/$id/template", ['template' => 'explainer'])->assertSessionHasNoErrors();
+        foreach ([[], ['shots' => [1]]] as $selection) {
+            $this->post("/v1/films/$id/preview", $selection)->assertSessionHasNoErrors();
+            $job = $this->work();
+            $this->assertSame('succeeded', $job->state, (string) $job->error);
+            $saved = json_decode($this->film()->scene, true);
+            $this->assertTrue($this->shown($id)['caption_preview']);
+            $this->assertSame(Explainer::fallback(), $saved['code']);
+            $this->assertCount(6, $this->shown($id)['previews']);
+        }
+        $this->post("/v1/films/$id/approve", ['version' => 1])->assertSessionHasNoErrors();
+        $this->assertSame('succeeded', $this->work()->state);
+        $this->assertNotNull($this->shown($id)['video']);
+        $this->assertCount(1, glob("$this->root/asked-*"));
+    }
+
+    public function test_design_writer_has_its_own_clock_and_reserves_drawing_time(): void
+    {
+        config(['films.preview_writer_seconds' => 1, 'films.design_writer_seconds' => 150]);
+        try {
+            // Queue time counts against drawing, not against the writer, as long as a minute of drawing is left.
+            PreviewBudget::start(45, true);
+            $this->assertEqualsWithDelta(150, PreviewBudget::remaining(true), 1);
+            PreviewBudget::start(110, true);
+            $this->assertEqualsWithDelta(150, PreviewBudget::remaining(true), 1);
+            PreviewBudget::start(245, true);
+            $this->assertLessThanOrEqual(0, PreviewBudget::remaining(true), 'less than a minute of drawing left');
+
+            try {
+                PreviewBudget::check(true);
+                $this->fail('The writer must leave enough time for drawing.');
+            } catch (ServiceFailed $e) {
+                $this->assertSame('design_timeout', $e->reason);
+                $this->assertStringContainsString('queue left less', $e->getMessage());
+            }
+
+            // While the AI writes, the drawing clock waits; the writer clock runs.
+            PreviewBudget::start(200, true);
+            PreviewBudget::writing();
+            // The scheduler may resume us late during a concurrent render.
+            $started = hrtime(true);
+            usleep(1_200_000);
+            $writerLeft = 150 - (hrtime(true) - $started) / 1e9;
+            $this->assertEqualsWithDelta(100, PreviewBudget::remaining(), 0.2);
+            $this->assertEqualsWithDelta($writerLeft, PreviewBudget::remaining(true), 0.3);
+            $this->assertGreaterThanOrEqual(floor($writerLeft) + 100, PreviewBudget::leaseSeconds());
+            PreviewBudget::written();
+            $drawing = hrtime(true);
+            usleep(500_000);
+            $this->assertEqualsWithDelta(100 - (hrtime(true) - $drawing) / 1e9, PreviewBudget::remaining(), 0.3);
+            $this->assertEqualsWithDelta($writerLeft, PreviewBudget::remaining(true), 0.3, 'repairs share what is left of the writer clock');
+
+            // The default fits the slowest observed scene writers (about nine minutes) inside the subscription cap.
+            config(['films.design_writer_seconds' => 5000]);
+            $this->assertSame(840, PreviewBudget::designWriterSeconds());
+        } finally {
+            PreviewBudget::clear();
+        }
+    }
+
+    /** A 16-shot plan with two characters, six sets and two objects: ten designs, like a long Explainer film. */
+    /** A long Explainer film on Cast and sets, with a writer that takes $seconds to answer. */
+    private function longFilm(int $seconds, string $reply): string
+    {
+        $ai = $this->ai($reply);
+        $cli = "$this->root/claude";
+        file_put_contents($cli, str_replace('readfile(', "sleep($seconds); readfile(", file_get_contents($cli)));
+        $id = $this->create();
+        $this->post("/v1/films/$id/import", ['reply' => json_encode((require base_path('tests/Fixtures/deadline.php')))])->assertSessionHasNoErrors();
+        config(['films.explainer' => $this->engine()]);
+        $this->post("/v1/films/$id/idea", $this->idea(['style' => 'stick-qa-history'] + $ai))->assertSessionHasNoErrors();
+        $this->post("/v1/films/$id/template", ['template' => 'explainer'])->assertSessionHasNoErrors();
+        $this->assertCount(10, Films::sheet(json_decode($this->film()->plan, true)), json_encode(array_column(Films::sheet(json_decode($this->film()->plan, true)), 'id')));
+
+        return $id;
+    }
+
+    public function test_a_slow_scene_writer_still_draws_custom_designs_for_a_long_film(): void
+    {
+        // Regression: the writer clock used to end 240 s after the job was queued, so a model that needs longer
+        // than what was left could never finish ("The scene writer took too long").
+        $id = $this->longFilm(3, $this->sceneReply('CUSTOM'));
+        $this->post("/v1/films/$id/designs")->assertSessionHasNoErrors();
+        DB::table('film_jobs')->where('state', 'queued')->update(['created_at' => now()->subSeconds(238)]);
+        $polls = 0;
+        DB::listen(function ($query) use ($id, &$polls) {
+            if ($polls || ! str_contains($query->sql, 'update "film_jobs"') || ! str_contains($query->sql, 'lease_until')) {
+                return;
+            }
+            $row = DB::table('film_jobs')->sole();
+            if ($row->lease_until < now()->addSeconds(500)->toDateTimeString()) {
+                return;
+            }
+            DB::table('film_jobs')->update(['created_at' => now()->subSeconds(301)]);
+            foreach ([1, 2] as $poll) {
+                $status = $this->shown($id)['job'];
+                $this->assertSame('running', $status['state']);
+                $this->assertNull($status['error']);
+                $this->assertGreaterThan(now()->toDateTimeString(), DB::table('film_jobs')->sole()->lease_until);
+                $polls++;
+            }
+        });
+        $job = $this->work();
+        $this->assertSame('succeeded', $job->state, (string) $job->error);
+        $code = json_decode($this->film()->scene, true)['code'];
+        $this->assertSame(2, $polls);
+        $this->assertSame([substr(hash('sha256', $code), 0, 16)], array_values(array_unique(array_column(json_decode($this->film()->designs, true)['images'], 'scene'))));
+        $this->assertStringContainsString('// CUSTOM', $code);
+        $this->assertNotSame(Explainer::fallback(), $code);
+        $designs = $this->shown($id)['designs'];
+        $this->assertCount(10, $designs);
+        $this->assertCount(1, glob("$this->root/asked-*"));
+        [$prompt] = $this->asked(0);
+        $this->assertStringContainsString('FILM.mode === "sheet"', $prompt);
+        $this->assertStringContainsString('Enamel bowl', $prompt);
+    }
+
+    private function failedDesign(string $id, string $message): void
+    {
+        $job = $this->shown($id)['job'];
+        $this->assertSame(['designs', 'failed', $message], [$job['kind'], $job['state'], $job['error']]);
+        $this->post("/v1/films/$id/designs")->assertSessionHasNoErrors();
+        $this->assertSame('queued', $this->shown($id)['job']['state']);
+    }
+
+    public function test_design_queue_leaves_too_little_drawing_time(): void
+    {
+        $id = $this->longFilm(0, $this->sceneReply('UNUSED'));
+        $this->post("/v1/films/$id/designs");
+        DB::table('film_jobs')->update(['created_at' => now()->subSeconds(245)]);
+        $this->work();
+        $this->assertCount(0, glob("$this->root/asked-*"));
+        $this->failedDesign($id, 'The queue left less than a minute for drawing. Try again. Your saved designs are unchanged.');
+    }
+
+    public function test_a_scene_writer_over_its_own_limit_fails_without_any_fallback(): void
+    {
+        $id = $this->longFilm(0, $this->sceneReply('FIRST'));
+        $this->post("/v1/films/$id/designs");
+        $this->assertSame('succeeded', $this->work()->state);
+        $before = $this->film()->designs;
+        DB::table('films')->update(['scene' => null]);
+        config(['films.design_writer_seconds' => 1]);
+        $cli = "$this->root/claude";
+        file_put_contents($cli, str_replace('sleep(0)', 'sleep(3)', file_get_contents($cli)));
+        copy("$this->root/reply-0", "$this->root/reply-1");
+        $this->post("/v1/films/$id/designs")->assertSessionHasNoErrors();
+        $job = $this->work();
+        $this->assertSame('failed', $job->state);
+        $this->assertSame('The scene writer took more than 1 second. Choose a faster model and try again. Your saved designs are unchanged.', $job->error);
+        $this->assertNull($this->film()->scene);
+        $this->assertSame($before, $this->film()->designs);
+        $this->failedDesign($id, $job->error);
+    }
+
+    public function test_a_written_scene_is_kept_when_drawing_stops_and_the_next_try_skips_the_writer(): void
+    {
+        $id = $this->longFilm(0, $this->sceneReply('KEPT'));
+        // The engine disappears while the AI writes, so drawing stops for a reason that is not the scene's fault.
+        $stage = "$this->root/engine/core/runtime/stage.js";
+        $cli = "$this->root/claude";
+        file_put_contents($cli, str_replace('readfile(', 'unlink('.var_export($stage, true).'); readfile(', file_get_contents($cli)));
+        $this->post("/v1/films/$id/designs")->assertSessionHasNoErrors();
+        $job = $this->work();
+        $this->assertSame('failed', $job->state);
+        file_put_contents($stage, '');
+        $this->failedDesign($id, 'Drawing stopped. Install the explainer-video engine on this server first (scripts/fetch-explainer-video.sh).');
+        $this->assertStringContainsString('// KEPT', json_decode($this->film()->scene, true)['code']);
+        $this->assertCount(0, $this->shown($id)['designs']);
+
+        $job = $this->work();
+        $this->assertSame('succeeded', $job->state, (string) $job->error);
+        $this->assertSame('Drawing the designs', json_decode($job->progress, true)['step']);
+        $this->assertCount(10, $this->shown($id)['designs']);
+        $this->assertCount(1, glob("$this->root/asked-*"), 'the saved scene was reused');
+    }
+
+    public function test_a_running_design_job_with_a_live_lease_outlasts_five_minutes(): void
+    {
+        $id = $this->longFilm(0, $this->sceneReply('UNUSED'));
+        $this->post("/v1/films/$id/designs")->assertSessionHasNoErrors();
+        DB::table('film_jobs')->update(['state' => 'running', 'created_at' => now()->subMinutes(9), 'started_at' => now()->subMinutes(9), 'lease_until' => now()->addMinutes(2)]);
+        $this->assertSame('running', $this->shown($id)['job']['state']);
+        DB::table('film_jobs')->update(['lease_until' => now()->subSecond()]);
+        $this->assertSame(['failed', 'The work stopped unexpectedly. Try again.'], [($job = $this->shown($id)['job'])['state'], $job['error']]);
+    }
+
+    public function test_a_poll_cannot_expire_a_job_claimed_or_renewed_after_the_read(): void
+    {
+        $id = $this->longFilm(0, $this->sceneReply('UNUSED'));
+        $this->post("/v1/films/$id/designs")->assertSessionHasNoErrors();
+        $armed = false;
+        DB::listen(function ($query) use (&$armed) {
+            if ($armed && str_starts_with($query->sql, 'select') && str_contains($query->sql, 'film_jobs')) {
+                $armed = false;
+                DB::table('film_jobs')->update(['state' => 'running', 'lease_until' => now()->addMinute()]);
+            }
+        });
+        foreach (['queued', 'running'] as $state) {
+            DB::table('film_jobs')->update(['state' => $state, 'created_at' => now()->subMinutes(9), 'lease_until' => now()->subMinute()]);
+            $armed = true;
+            $this->assertSame('running', Films::job($id)->state);
+            $this->assertFalse($armed);
+        }
+    }
+
+    public function test_scene_writers_do_not_search_the_web(): void
+    {
+        $this->assertFalse(Writers::searches('film:abc:scene:1'));
+        $this->assertFalse(Writers::searches('film:abc:scene:2:b'));
+        $this->assertTrue(Writers::searches('film:abc:1'));
+        $this->assertTrue(Writers::searches('film:abc:voices:1'));
+    }
+
+    public function test_design_writer_deadline_never_saves_a_caption_as_a_character(): void
+    {
+        $ai = $this->ai($this->sceneReply('UNUSED'));
+        $id = $this->drafted();
+        config(['films.explainer' => $this->engine()]);
+        $this->post("/v1/films/$id/idea", $this->idea(['style' => 'stick-qa-history'] + $ai))->assertSessionHasNoErrors();
+        $this->post("/v1/films/$id/template", ['template' => 'explainer'])->assertSessionHasNoErrors();
+        $this->post("/v1/films/$id/designs")->assertSessionHasNoErrors();
+        DB::table('film_jobs')->where('state', 'queued')->update(['created_at' => now()->subSeconds(241)]);
+        $job = $this->work();
+        $this->assertSame('failed', $job->state, (string) $job->error);
+        $this->assertNull($this->film()->scene);
+        $this->assertCount(0, $this->shown($id)['designs']);
+        $this->assertCount(0, glob("$this->root/asked-*"));
+    }
+
+    public function test_mystery_uses_custom_artwork(): void
+    {
+        $ai = $this->ai($this->sceneReply('CUSTOM'));
+        $id = $this->drafted();
+        config(['films.explainer' => $this->engine()]);
+        $this->post("/v1/films/$id/idea", $this->idea(['style' => 'macmave-3d-mystery'] + $ai))->assertSessionHasNoErrors();
+        $this->post("/v1/films/$id/template", ['template' => 'explainer'])->assertSessionHasNoErrors();
+        $this->post("/v1/films/$id/designs")->assertSessionHasNoErrors();
+        $job = $this->work();
+        $this->assertSame('succeeded', $job->state, (string) $job->error);
+        $this->assertStringContainsString('// CUSTOM', json_decode($this->film()->scene, true)['code']);
+        $this->assertCount(2, $this->shown($id)['designs']);
+        $this->assertCount(1, glob("$this->root/asked-*"));
+    }
+
+    public function test_noir_designs_replace_caption_fallback_with_custom_artwork(): void
+    {
+        $ai = $this->ai($this->sceneReply('CUSTOM'));
+        $id = $this->drafted();
+        config(['films.explainer' => $this->engine()]);
+        $this->post("/v1/films/$id/idea", $this->idea(['style' => 'lemmino-noir-dossier'] + $ai))->assertSessionHasNoErrors();
+        $this->post("/v1/films/$id/template", ['template' => 'explainer'])->assertSessionHasNoErrors();
+        DB::table('films')->where('id', $id)->update(['scene' => json_encode([
+            'code' => Explainer::fallback(), 'style' => 'lemmino-noir-dossier', 'version' => $this->film()->version,
+        ])]);
+        foreach (['designs', 'preview'] as $step) {
+            $this->post("/v1/films/$id/$step")->assertSessionHasNoErrors();
+            $job = $this->work();
+            $this->assertSame('succeeded', $job->state, (string) $job->error);
+            $this->assertStringContainsString('// CUSTOM', json_decode($this->film()->scene, true)['code']);
+        }
+        $this->assertCount(2, $this->shown($id)['designs']);
+        $this->assertCount(1, glob("$this->root/asked-*"));
+    }
+
     public function test_the_explainer_scene_is_written_once_for_the_designs_the_stills_and_the_video(): void
     {
         $engine = $this->engine();
@@ -408,6 +685,8 @@ class FilmTest extends TestCase
         [$prompt, $pictures] = $this->asked(0);
         $this->assertStringContainsString('FILM.mode === "sheet"', $prompt);
         $this->assertStringContainsString('"id":"workshop:day:lamp"', $prompt);
+        $this->assertStringContainsString('"setId":"workshop:day:lamp"', $prompt);
+        $this->assertStringContainsString('Descriptions override generic categories', $prompt);
         $this->assertSame(0, $pictures);
         $scene = json_decode($this->film()->scene, true);
         $this->assertStringContainsString('// FIRST', $scene['code']);
@@ -438,7 +717,7 @@ class FilmTest extends TestCase
         $this->assertSame('succeeded', $job->state, (string) $job->error);
         $this->assertSame(2, $calls());
         [$prompt, $pictures] = $this->asked(1);
-        $this->assertStringContainsString("<last_module>", $prompt);
+        $this->assertStringContainsString('<last_module>', $prompt);
         $this->assertStringContainsString('// FIRST', $prompt);
         $this->assertSame(1, $pictures, 'the set design is current, the changed character is not');
         $this->assertStringContainsString('The 1 attached pictures are the approved designs', $prompt);
@@ -502,6 +781,24 @@ class FilmTest extends TestCase
         $this->assertSame([[], null], [$this->shown($id)['previews'], $this->shown($id)['approved']]);
     }
 
+    public function test_modal_rejection_stops_before_render_submission_or_reservation(): void
+    {
+        $endpoint = 'https://studio--slopmachine-render-web.us-east.modal.run';
+        config(['studio.modal.enabled' => true, 'studio.modal.poll_seconds' => 0, 'films.worker' => "$this->root/no-local-worker.py"]);
+        Spend::setControls($this->brand->workspace_id, ['paid_enabled' => true]);
+        $this->postJson('/studio-connections', ['brand_id' => $this->brand->id, 'platform' => 'modal', 'label' => 'Main', 'secret' => 'ws-private-secret',
+            'settings' => ['endpoint' => $endpoint, 'token_id' => 'wk-public-id']])->assertRedirect();
+        $id = $this->drafted();
+        DB::table('films')->where('id', $id)->update(['template' => 'animated_3d']);
+        Http::fake(["$endpoint/health" => Http::response([], 401)]);
+        $this->post("/v1/films/$id/preview")->assertSessionHasNoErrors();
+        $job = $this->work();
+        $this->assertSame('failed', $job->state);
+        $this->assertStringContainsString('Modal', $job->error);
+        Http::assertSentCount(1);
+        $this->assertDatabaseMissing('service_usage', ['service' => 'modal']);
+    }
+
     public function test_stills_draw_on_modal_when_it_is_connected_and_failures_come_back(): void
     {
         $endpoint = 'https://studio--slopmachine-render-web.us-east.modal.run';
@@ -517,11 +814,19 @@ class FilmTest extends TestCase
         $files = array_map(fn ($i) => ['shot' => $i, 'file' => "shot-$i.jpg", 'sha256' => hash('sha256', $jpeg)], range(0, 5));
         $polls = 0;
         $fail = false;
-        Http::fake(["$endpoint/films" => Http::response(['id' => 'x'], 202),
+        Http::fake(["$endpoint/health" => Http::response(['build' => HyperFrames::BUILD]),
+            "$endpoint/films" => Http::response([], 504),
             "$endpoint/films/*/files/*" => Http::response($jpeg),
             "$endpoint/films/*" => function (Request $r) use (&$polls, &$fail, $files) {
                 if ($r->method() === 'DELETE') {
                     return Http::response(['ok' => true]);
+                }
+
+                if ($fail === 'uncertain') {
+                    return Http::response(['state' => 'failed', 'uncertain' => true, 'seconds' => 7]);
+                }
+                if ($polls < 2) {
+                    return Http::response([], [404, 429][$polls++]);
                 }
 
                 return ++$polls % 2 ? Http::response(['state' => 'running', 'progress' => ['done' => 2, 'total' => 6, 'step' => 'stills']], 202)
@@ -535,6 +840,7 @@ class FilmTest extends TestCase
         $this->assertCount(6, $this->shown($id)['previews']);
         $sent = Http::recorded(fn ($r) => $r->method() === 'POST')->first()[0];
         $this->assertTrue($sent->hasHeader('Modal-Key', 'wk-public-id') && $sent->hasHeader('Modal-Secret', 'ws-private-secret'));
+        $this->assertSame(6, $sent['parts']);
         $this->assertSame(['stills', '3d', 6], [$sent['request']['mode'], $sent['request']['backend'] ?? '3d', count($sent['request']['film']['shots'])]);
         $usage = DB::table('service_usage')->sole();
         $this->assertSame(['modal', 'settled', 42], [$usage->service, $usage->state, (int) $usage->used]);
@@ -549,6 +855,12 @@ class FilmTest extends TestCase
         $this->assertSame(['settled', 7], [$second->state, (int) $second->used]);
         $this->assertCount(6, $this->shown($id)['previews'], 'a failed run leaves the stills alone');
 
+        $fail = 'uncertain';
+        $this->post("/v1/films/$id/preview")->assertSessionHasNoErrors();
+        $this->assertSame('failed', $this->work()->state);
+        $this->assertDatabaseHas('service_usage', ['state' => 'unknown', 'reserved' => 6 * 1200, 'used' => null]);
+        $this->assertCount(3, Http::recorded(fn ($r) => $r->method() === 'POST'));
+
         Spend::setControls($this->brand->workspace_id, ['paid_enabled' => false]);
         $this->post("/v1/films/$id/preview")->assertSessionHasNoErrors();
         $this->assertStringContainsString('paid', strtolower((string) $this->work()->error));
@@ -556,6 +868,7 @@ class FilmTest extends TestCase
 
     public function test_a_video_split_across_modal_containers_counts_every_container(): void
     {
+        config(['external.modal.gpu_enabled' => false]);
         $endpoint = 'https://studio--slopmachine-render-web.us-east.modal.run';
         config(['studio.modal.enabled' => true, 'studio.modal.poll_seconds' => 0, 'films.worker' => "$this->root/no-local-worker.py"]);
         Spend::setControls($this->brand->workspace_id, ['paid_enabled' => true]);
@@ -568,12 +881,14 @@ class FilmTest extends TestCase
         $jpeg = ob_get_clean();
         exec('/usr/bin/ffmpeg -v error -f lavfi -i color=c=red:s=54x96:d=1 -pix_fmt yuv420p -y '.escapeshellarg("$this->root/film.mp4"));
         $mp4 = file_get_contents("$this->root/film.mp4");
+        config(['studio.modal.monthly_seconds' => 23430]);
         $mode = null;
-        Http::fake(["$endpoint/films" => function (Request $r) use (&$mode) {
-            $mode = $r['request']['mode'];
+        Http::fake(["$endpoint/health" => Http::response(['build' => HyperFrames::BUILD]),
+            "$endpoint/films" => function (Request $r) use (&$mode) {
+                $mode = $r['request']['mode'];
 
-            return Http::response(['id' => 'x'], 202);
-        },
+                return Http::response(['id' => 'x'], 202);
+            },
             "$endpoint/films/*/files/*" => fn (Request $r) => Http::response(str_ends_with($r->url(), '.mp4') ? $mp4 : $jpeg),
             "$endpoint/films/*" => function (Request $r) use (&$mode, $jpeg, $mp4) {
                 if ($r->method() === 'DELETE') {
@@ -585,7 +900,7 @@ class FilmTest extends TestCase
                     return Http::response(['state' => 'succeeded', 'seconds' => 30, 'files' => array_column($files, 'file'), 'output' => ['ok' => true, 'files' => $files]]);
                 }
 
-                // Four containers drew for about 40 minutes each: 9,000 seconds, more than one function's limit.
+                // Eight containers drew for about 19 minutes each: 9,000 seconds, more than one function's limit.
                 return Http::response(['state' => 'succeeded', 'seconds' => 9000.4, 'files' => ['film.mp4', 'cover.jpg'], 'output' => ['ok' => true, 'video' => 'film.mp4', 'cover' => 'cover.jpg',
                     'sha256' => hash('sha256', $mp4), 'cover_sha256' => hash('sha256', $jpeg), 'duration_ms' => 1000, 'frames' => 30, 'loudness' => ['lufs' => -14, 'true_peak' => -1.5]]]);
             }]);
@@ -595,8 +910,10 @@ class FilmTest extends TestCase
         $job = $this->work();
         $this->assertSame('succeeded', $job->state, (string) $job->error);
         $this->assertNotNull($this->shown($id)['video']);
-        $usage = DB::table('service_usage')->orderByDesc('created_at')->orderByDesc('id')->first();
-        $this->assertSame(['settled', 9001], [$usage->state, (int) $usage->used]);
+        Http::assertSent(fn (Request $r) => $r->method() === 'POST' && ($r['parts'] ?? null) === 8);
+        $this->assertEquals(16200, DB::table('service_usage')->max('reserved'));
+        // The stills settled 30 s in the same second; the video's hold is the one that settled all eight containers.
+        $this->assertSame([30, 9001], DB::table('service_usage')->where('state', 'settled')->orderBy('used')->pluck('used')->map(fn ($u) => (int) $u)->all());
     }
 
     public function test_speakers_cast_notes_and_one_item_changes(): void
@@ -636,6 +953,27 @@ class FilmTest extends TestCase
         $this->assertSame([3, 3], [$progress['index'], $progress['steps']]);
         $this->assertSame('cap', $this->shown($id)['plan']['cast'][0]['hat']);
         $this->assertGreaterThan(0, DB::table('film_timings')->count(), 'each AI call is timed for the next estimate');
+    }
+
+    public function test_design_cache_skips_modal_and_queue_time_counts_toward_the_deadline(): void
+    {
+        $id = $this->drafted();
+        DB::table('films')->where('id', $id)->update(['template' => 'animated_3d']);
+        $draw = fn () => $this->post("/v1/films/$id/designs")->assertSessionHasNoErrors();
+        $draw();
+        $this->assertSame('succeeded', $this->work()->state);
+        $saved = $this->film()->designs;
+        config(['studio.modal.enabled' => true]);
+        $this->postJson('/studio-connections', ['brand_id' => $this->brand->id, 'platform' => 'modal', 'label' => 'Main', 'secret' => 'ws-private-secret',
+            'settings' => ['endpoint' => 'https://studio--slopmachine-render-web.modal.run', 'token_id' => 'wk-public-id']])->assertRedirect();
+        Http::fake();
+        $draw();
+        $this->assertSame('succeeded', $this->work()->state);
+        $draw();
+        $this->travel(180)->seconds();
+        $this->assertSame('failed', $this->shown($id)['job']['state']);
+        $this->assertSame($saved, $this->film()->designs);
+        Http::assertNothingSent();
     }
 
     public function test_the_design_sheet_draws_each_item_and_marks_changed_ones(): void
@@ -780,13 +1118,15 @@ class FilmTest extends TestCase
         $this->post("/v1/films/$other/preview");
         $this->assertTrue($this->shown($other)['job']['behind']);
 
-        // A process already working in the lane is left alone, however long the wait.
-        $this->travel(5)->minutes();
+        // The waiting preview expires even when another worker still holds the lane.
+        $this->travel(4)->minutes();
         $lock = fopen(storage_path('app/private/film-lanes/preview.lock'), 'c');
         $this->assertTrue(flock($lock, LOCK_EX | LOCK_NB));
         $this->assertSame('queued', $this->shown($other)['job']['state']);
+        $this->travel(1)->minutes();
+        $this->assertSame('failed', $this->shown($other)['job']['state']);
         fclose($lock);
-        $this->assertSame(['failed', 'This did not start. Try again.'], [($job = $this->shown($other)['job'])['state'], $job['error']]);
+        $this->assertSame(['failed', 'The preview reached the five-minute limit. Try again.'], [($job = $this->shown($other)['job'])['state'], $job['error']]);
     }
 
     public function test_cancelling_stops_the_ai_at_once_and_frees_the_account(): void
@@ -864,6 +1204,9 @@ class FilmTest extends TestCase
         $id = $this->drafted();
         $this->post("/v1/films/$id/draft")->assertSessionHasErrors('film');
         $this->post("/v1/films/$id/import", ['reply' => 'Sorry, no.'])->assertSessionHasErrors('reply');
+        File::ensureDirectoryExists(Films::folder($id));
+        file_put_contents(Films::folder($id).'/partial.mp4', 'incomplete');
+        $this->get("/v1/films/$id/files/partial.mp4?download=1")->assertNotFound();
         $this->get("/v1/films/$id/files/nothing.jpg")->assertNotFound();
         config(['films.animated_3d' => "$this->root/none"]);
         $this->post("/v1/films/$id/template", ['template' => 'animated_3d'])->assertSessionHasNoErrors();

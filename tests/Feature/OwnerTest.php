@@ -117,4 +117,12 @@ class OwnerTest extends TestCase
         $this->travel(61)->seconds();
         $this->post('/login', $attempt)->assertSessionHasErrors('email');
     }
+
+    public function test_pages_send_security_headers(): void
+    {
+        $this->get('/login')->assertOk()->assertHeader('X-Frame-Options', 'SAMEORIGIN')->assertHeader('X-Content-Type-Options', 'nosniff')
+            ->assertHeader('Referrer-Policy')->assertHeaderMissing('Strict-Transport-Security');
+        $this->get('https://localhost/login')->assertHeader('Strict-Transport-Security');
+        $this->get('/missing')->assertNotFound()->assertHeader('X-Frame-Options', 'SAMEORIGIN');
+    }
 }

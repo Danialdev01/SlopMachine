@@ -1,0 +1,7 @@
+{
+  "hook": ["THIS", "WHOLE", "FILM", "IS", "CODE"],
+  "questions": ["AFTER|EFFECTS?", "BLENDER?", "SEEDANCE?", "NOPE."],
+  "win": ["ONE|SKILL", "CAMERA", "LIGHT", "SOUND"],
+  "action": "COMMENT",
+  "keyword": "CODE"
+}

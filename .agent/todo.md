@@ -4,14 +4,11 @@
 
 Every task of this project, by stage. Attachments are in `.agent/references/todo/<task id>/`.
 
-## Inbox (1)
+## Inbox (0)
 
-### create a way for me to see the agents logs and the metrics so that i can improve on the application. I want every possible data so that i can improve the performance of the application.
+_Nothing here._
 
-<!-- task:ac03c9b6-abe1-4cee-a419-5003e6641477 -->
-- stage: inbox · status: idle · updated: 2026-12-22T09:07:07.808Z
-
-## Planned (1)
+## Planned (2)
 
 ### The render speed is taking so much.
 
@@ -23,6 +20,13 @@ Find ways to make it faster. Identify what can i do to make the render for the p
 References:
 
 - ![ArcoLinux_2026-12-22_11-01-07.png](references/todo/48af6bb7-8c82-4c49-8500-9dad8041cdaf/ArcoLinux_2026-12-22_11-01-07.png)
+
+### create a way for me to see the agents logs and the metrics so that i can improve on the application. I want every possible data so that i can improve the performance of the application.
+
+<!-- task:ac03c9b6-abe1-4cee-a419-5003e6641477 -->
+- stage: planned · status: idle · updated: 2026-12-22T11:16:35.675Z
+
+.
 
 ## In progress (0)
 

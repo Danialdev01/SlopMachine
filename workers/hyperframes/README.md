@@ -33,7 +33,7 @@ and include it in manual delivery packages. Drafts continue to export scene-leve
 This integration uses the existing original studio compositions and HyperFrames. The upstream
 Remotion and Minecraft engines, and the After Effects green-screen export, are outside this integration.
 
-## Build `hf-0.10.40-v3`
+## Build `hf-0.10.40-v4`
 
 New renders use build v3. The worker still accepts v1 and v2 manifests, with their earlier mix and one picture per scene.
 
@@ -45,11 +45,13 @@ New renders use build v3. The worker still accepts v1 and v2 manifests, with the
 
 **Voices.** A template uses local narration, ElevenLabs or silence. ElevenLabs audio is bought and fitted to each scene by Laravel (`App\Services\External\ElevenLabs`). The worker receives finished PCM with its SHA-256 digest and never sees the key. Enable it with `ELEVENLABS_ENABLED=true`, a saved connection in AI providers and paid work turned on in Settings. `ELEVENLABS_MONTHLY_CHARACTERS` caps new narration.
 
+**Stalled browser.** Chromium's compositor can stop answering under heavy load. A call that takes over a minute gets a fresh browser, which paints the same frame, up to four browsers per job. `node --test workers/hyperframes/tests/stall.test.mjs` freezes a browser and checks the frames stay identical.
+
 ## Queue settings
 
 A render job may run for 1840 seconds, whether it renders here or on Modal. Start the queue worker with a higher timeout, and make the retry interval higher again. If it is lower, a second worker can pick up a job that is still running.
 
 ```sh
 DB_QUEUE_RETRY_AFTER=1960   # in .env; the default is 90
-php artisan queue:work --timeout=1900
+php artisan queue:work --queue=workflows,probes,analysis,default,renders --timeout=1900
 ```

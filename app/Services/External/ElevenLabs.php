@@ -5,6 +5,7 @@ namespace App\Services\External;
 use App\Support\ServiceFailed;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
@@ -215,7 +216,7 @@ final class ElevenLabs
     /** Count one answer against its hold and keep the take. */
     private static function stored(object $brand, array $narrator, string $key, int $characters, string $hold, mixed $response): string
     {
-        if (! $response instanceof \Illuminate\Http\Client\Response) {
+        if (! $response instanceof Response) {
             Services::unknown($hold);
             throw new ServiceFailed('elevenlabs_unknown', 'ElevenLabs did not answer. Credits may have been used. Check your ElevenLabs history before retrying.');
         }

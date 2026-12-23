@@ -120,7 +120,7 @@ final class FilmRevision
             $next['approved'] = $version;
         }
         $video = json_decode((string) $film->video, true);
-        $shown = fn (array $p) => FilmContract::check(array_diff_key($p, self::POST) + ['title' => '-']);
+        $shown = fn (array $p) => Orbital::is($p) ? [$p['words'], $p['shots']] : FilmContract::check(array_diff_key($p, self::POST) + ['title' => '-']);
         if ($video && $video['version'] === (int) $film->version && $shown($plan) === $shown(json_decode($film->plan, true))) {
             $next['video'] = json_encode(['version' => $version] + $video, JSON_THROW_ON_ERROR);
         }

@@ -7,6 +7,8 @@ use Symfony\Component\Process\Process;
 require __DIR__.'/../../vendor/autoload.php';
 $app = require __DIR__.'/../../bootstrap/app.php';
 $app->make(Kernel::class)->bootstrap();
+// Let PHP exit nonzero on uncaught exceptions in this standalone drill.
+restore_exception_handler();
 // Inject a worker failure while a real FFmpeg shot is still being written.
 $partial = null;
 try {

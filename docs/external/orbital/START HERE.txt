@@ -1,0 +1,11 @@
+ORBITAL   /   @holcdenis
+
+Unzip the folder and open orbital → assets → Preview.html in Chrome on a computer. Press Play or drag the timeline to fly through the scene. The preview works offline.
+
+To remix the film, open this folder in Codex and try this prompt.
+
+Read orbital/SKILL.md. Change the opening to FIVE LITTLE TVS IN SPACE. Make the first TV cherry red. Keep the astronaut and end with COMMENT STAR. Show the new preview and render a vertical draft.
+
+For automatic discovery, place the orbital folder inside .agents/skills/ in your project and start a new Codex session there. Invoke it with $orbital.
+
+Editing and export use Node.js 24, npm, Chrome and FFmpeg. First setup downloads dependencies. The template includes the original synth music and electronic effects. Record your own voice and mix in any additional sounds. The font and Three.js licenses are in assets.

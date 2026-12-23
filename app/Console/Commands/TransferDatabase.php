@@ -35,11 +35,11 @@ final class TransferDatabase extends Command
         'topic_sources', 'topic_candidates', 'template_schedules', 'schedule_targets', 'schedule_occurrences', 'occurrence_deliveries',
         'refinement_sessions', 'refinement_turns', 'template_reviews', 'template_sample_feedback', 'template_narration_assets', 'topic_runs',
         'episodes', 'delivery_callbacks', 'delivery_readiness', 'delivery_reports', 'template_recommendations', 'template_experiment_assignments',
-        'service_usage', 'voice_takes', 'films', 'film_jobs',
+        'service_usage', 'voice_takes', 'films', 'film_jobs', 'film_timings',
     ];
 
     /** Disposable. Rebuilt after cutover. Locks must never carry over. */
-    public const SKIPPED = ['cache', 'cache_locks', 'migrations'];
+    public const SKIPPED = ['cache', 'cache_locks', 'migrations', 'modal_budget_lock'];
 
     /** Rows the target's migrations seed. Replaced with the source's rows and IDs. */
     private const SEEDED = ['roles', 'metric_definitions'];

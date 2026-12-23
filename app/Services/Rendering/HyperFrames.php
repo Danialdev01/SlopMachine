@@ -9,10 +9,10 @@ use App\Services\Templates\TemplateContract;
 /** Compile data only. No reference files, user paths or generated markup enter the worker. */
 final class HyperFrames
 {
-    public const BUILD = 'hf-0.10.40-v3';
+    public const BUILD = 'hf-0.10.40-v4';
 
     /** Builds whose queued or stored manifests remain readable. */
-    public const BUILDS = [self::LEGACY_BUILD, 'hf-0.10.40-v2', self::BUILD];
+    public const BUILDS = [self::LEGACY_BUILD, 'hf-0.10.40-v2', 'hf-0.10.40-v3', self::BUILD];
 
     public const MIX = ['lufs' => -14, 'true_peak' => -1, 'music_gap' => [15, 19]];
 

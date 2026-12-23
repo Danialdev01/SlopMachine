@@ -1,5 +1,6 @@
+import { ModalBudget } from "../ModalBudget";
 import { ArrowRight } from "lucide-react";
-import { VoiceSummary } from "./Ai";
+import { AiPicker, VoiceSummary } from "./Ai";
 import { Problem, Progress } from "./parts";
 import { active, type StepProps } from "./types";
 
@@ -98,6 +99,16 @@ export function Generate({
                             )}
                         </section>
                     </>
+                )}
+                <ModalBudget />
+                {film.caption_preview && (
+                    <p>This video uses the caption fallback from the preview.</p>
+                )}
+                {!working && (
+                    <section className="create-ask">
+                        <h2>Writer for post text</h2>
+                        <AiPicker writers={data.writers} ai={ai} disabled={busy} />
+                    </section>
                 )}
                 {!(job && working) && (
                     <VoiceSummary {...{ data, film, narration, go }} />

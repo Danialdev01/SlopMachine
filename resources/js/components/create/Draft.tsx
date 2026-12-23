@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { planApi } from "../../planApi";
 import { AiPicker, AskAi } from "./Ai";
 import { Cast } from "./Cast";
+import { OrbitalScript, orbitalProblem } from "./OrbitalScript";
 import { CopyButton, Problem, Progress, Select } from "./parts";
 import { Voices } from "./Voices";
 import {
@@ -17,6 +18,7 @@ import {
     spoken,
     withHook,
     words,
+    isOrbital,
     type FilmPlan,
     type Shot,
     type Step,
@@ -84,12 +86,14 @@ export function Draft({
             disabled={busy || working}
         />
     );
-    // No template choice on screen: Explainer styles draws the chosen style when it can, else the 3D template.
+    // The skill is chosen on the Idea step. Older videos saved without one use Explainer styles when it can draw, else 3D.
     const template =
+        film.template ??
         (
             data.templates.find((t) => t.id === "explainer" && t.ready) ??
-            data.templates.find((t) => t.ready)
-        )?.id ?? "";
+            data.templates.find((t) => t.ready && t.id !== "orbital")
+        )?.id ??
+        "";
 
     if (working && job!.kind === "draft")
         return (
@@ -159,8 +163,9 @@ export function Draft({
                                 : "No draft yet"}
                         </h2>
                         <p>
-                            {writer?.name ?? "The AI"} will check the facts,
-                            suggest three openings and write every shot.
+                            {template === "orbital"
+                                ? `${writer?.name ?? "The AI"} will write the words for Orbital's screens and one spoken line per beat.`
+                                : `${writer?.name ?? "The AI"} will check the facts, suggest three openings and write every shot.`}
                         </p>
                         <button
                             type="button"
@@ -187,7 +192,13 @@ export function Draft({
         });
     const count = plan.shots.reduce((n, s) => n + words(s.line), 0);
     const length = spoken(count);
-    const bad = plan.shots.findIndex((s) => !fits(s.line));
+    const orbital = isOrbital(plan);
+    const orbitalBad = orbital ? orbitalProblem(plan) : null;
+    const bad = orbital
+        ? orbitalBad
+            ? 0
+            : -1
+        : plan.shots.findIndex((s) => !fits(s.line));
     const conflict =
         !!errors.plan && !!changed && changed.version !== film.version;
     const chosen = data.templates.find((t) => t.id === template);
@@ -256,7 +267,10 @@ export function Draft({
                     is done.
                 </p>
             )}
-            {part === "script" && (
+            {part === "script" && orbital && (
+                <OrbitalScript plan={plan} set={set} disabled={working} />
+            )}
+            {part === "script" && !orbital && (
                 <div className="create-columns">
                     <fieldset className="create-script" disabled={working}>
                         <legend className="sr-only">
@@ -407,12 +421,16 @@ export function Draft({
                     aria-live="polite"
                     data-hint={(bad < 0 && !changed) || undefined}
                 >
-                    {bad >= 0
+                    {orbitalBad
+                        ? orbitalBad
+                        : bad >= 0
                         ? `Shot ${bad + 1} needs 2 to 40 words.`
                         : changed
                           ? "You have unsaved changes."
                           : part === "script"
-                            ? "Next, shape the characters and sets."
+                            ? orbital
+                                ? "Next, see the cast drawn with your words."
+                                : "Next, shape the characters and sets."
                             : part === "cast"
                               ? "Next, choose who speaks in which voice."
                               : drawn
@@ -427,7 +445,9 @@ export function Draft({
                         onClick={() => {
                             if (
                                 confirm(
-                                    "Write a whole new draft? It replaces this script and storyboard.",
+                                    orbital
+                                        ? "Write new words and lines? They replace these."
+                                        : "Write a whole new draft? It replaces this script and storyboard.",
                                 )
                             )
                                 act("draft", choice);
@@ -501,7 +521,7 @@ export function Draft({
                 )}
                 {part === "voices" && !chosen?.ready && (
                     <small className="create-bar-note">
-                        {data.templates.map((t) => t.reason).find(Boolean) ??
+                        {chosen?.reason ??
                             "The preview cannot be drawn on this server yet."}
                     </small>
                 )}

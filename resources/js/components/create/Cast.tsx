@@ -5,7 +5,9 @@ import { Problem, Progress, Select } from "./parts";
 import {
     active,
     human,
+    isOrbital,
     jobPart,
+    orbitalCast,
     type Cast as Character,
     type FilmPlan,
     type SetNote,
@@ -105,7 +107,7 @@ export function Cast({
                         }
                     >
                         <Palette size={17} aria-hidden="true" />
-                        {!drawn
+                        {mine?.kind === "designs" && mine.state === "failed" ? "Try again" : !drawn
                             ? "Draw the designs"
                             : stale
                               ? `Redraw ${stale} out of date`
@@ -123,7 +125,9 @@ export function Cast({
                     }
                     note={
                         mine.kind === "designs"
-                            ? "One picture for each character, set and object. You can leave this page."
+                            ? isOrbital(plan)
+                                ? "One picture of each part of the film, with your words. You can leave this page."
+                                : "One picture for each character, set and object. You can leave this page."
                             : "Only this item changes. You can leave this page."
                     }
                     cancel={() => act("cancel")}
@@ -139,6 +143,30 @@ export function Cast({
                 </p>
             )}
 
+            {isOrbital(plan) ? (
+                <section aria-labelledby="cast-orbital">
+                    <h3 id="cast-orbital">The fixed cast</h3>
+                    <p className="create-note">
+                        Orbital's cast and sets don't change. Each picture is
+                        drawn from the film with your words on the screens,
+                        and is drawn again when those words change.
+                    </p>
+                    <ul className="create-cards create-orbital-cast">
+                        {Object.entries(orbitalCast).map(([id, name]) => (
+                            <li key={id} className="create-card">
+                                <Picture
+                                    design={design("cast", id)}
+                                    name={name}
+                                />
+                                <div className="create-card-body">
+                                    <strong>{name}</strong>
+                                </div>
+                            </li>
+                        ))}
+                    </ul>
+                </section>
+            ) : (
+            <>
             <section aria-labelledby="cast-people">
                 <h3 id="cast-people">Characters</h3>
                 <ul className="create-cards">
@@ -393,6 +421,8 @@ export function Cast({
                         ))}
                     </ul>
                 </section>
+            )}
+            </>
             )}
         </div>
     );

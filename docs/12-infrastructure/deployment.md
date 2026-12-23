@@ -44,6 +44,39 @@ Nothing has been purchased, provisioned or deployed. The following is ready in t
 
 Still required on a real host: Caddy HTTPS, private networks and firewall, least-privilege database roles, off-host encryption of snapshots (for example restic or age) with a key held outside the VPS, scheduled backups, restricted monitoring, Redis with a password on the private network, Horizon, and a restore rehearsal on the host itself. Redis and Horizon are not installed. The database queue with the outbox and sweep is the current worker path.
 
+## Host settings and processes
+
+- PHP: set `upload_max_filesize=20M` and `post_max_size=64M`, and allow the same body size in Caddy. The PHP defaults (2 MB and 8 MB) refuse pictures and clips the studio accepts (six 8 MB pictures, one 20 MB clip).
+- Web, scheduler and queue workers run as the same system user with one `storage/` folder. Film jobs start their own background process from the web request, so that user also needs Chromium, FFmpeg, Python 3 and Node. Under systemd, a restart of PHP-FPM must not kill them: use `KillMode=process`.
+- Scheduler: `* * * * * php artisan schedule:run`.
+- Queue workers, restarted by the supervisor when they exit. A plain `queue:work` serves only the `default` queue, so name them all:
+
+```sh
+php artisan queue:work --queue=workflows,probes --timeout=60 --max-time=3600
+php artisan queue:work --queue=analysis,default,renders --timeout=1900 --max-time=3600   # one per render slot
+```
+
+- `APP_KEY` encrypts provider connections. Keep it with the off-host backups: a restored database is unreadable without it.
+
+## Release steps
+
+```sh
+php artisan down
+composer install --no-dev --optimize-autoloader
+npm ci --include=dev && npm run build
+(cd workers/film3d && npm ci --omit=dev) && (cd workers/hyperframes && npm ci --omit=dev)
+bash scripts/fetch-explainer-video.sh      # first release, or when its pinned commit changes
+php artisan studio:backup
+php artisan migrate --force
+php artisan optimize                       # caches config, routes, views and events
+php artisan queue:restart
+php artisan up && curl -fsS "$APP_URL/up"
+```
+
+Deploy `workers/modal/app.py` again whenever the renderer build changes. The app sends `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy` and `Permissions-Policy`, plus `Strict-Transport-Security` over HTTPS. That last one needs `TRUSTED_PROXIES` set when Caddy forwards plain HTTP.
+
+A cancelled or unanswered Modal render keeps its reservation. List them with `php artisan studio:modal-holds`, read the real container seconds on the Modal dashboard and settle each with `studio:modal-holds <id> --seconds=<n>`.
+
 ## Initial capacity and release gate
 
 Provision one render slot. Plan 3 GiB for media, 2 GiB for PostgreSQL, 1.5 GiB for web and queues and 1.5 GiB for host and cache overhead. These are hypotheses. Measure peak resident memory, disk and latency with a representative 1080 × 1920 job. If control requests stall, reduce render concurrency or move it off-host before expanding.

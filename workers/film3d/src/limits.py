@@ -80,10 +80,11 @@ def main():
         raise RuntimeError('the request is not valid JSON with a mode and a kit') from None
     if mode not in WALL:
         raise RuntimeError('mode must be stills or video')
-    # The 3D template reads the licensed kit; the explainer backend reads the explainer-video engine instead.
-    marker = 'core/runtime/stage.js' if request.get('backend') == 'explainer' else 'draw.ts'
+    # The 3D template reads the licensed kit, Orbital its own licensed film; the explainer backend the explainer-video engine.
+    marker, missing = {'explainer': ('core/runtime/stage.js', 'the explainer-video engine was not found'),
+                       'orbital': ('film.js', 'the Orbital kit was not found')}.get(request.get('backend'), ('draw.ts', 'the 3D kit was not found'))
     if not isinstance(kit, str) or not os.path.isabs(kit) or not os.path.isfile(os.path.join(kit, marker)):
-        raise RuntimeError('the explainer-video engine was not found' if marker != 'draw.ts' else 'the 3D kit was not found')
+        raise RuntimeError(missing)
     worker = subprocess.Popen(['/usr/bin/python3', '-I', str(Path(__file__).with_name('isolate.py')), os.path.realpath(kit)],
                               stdin=subprocess.PIPE, start_new_session=True)
 

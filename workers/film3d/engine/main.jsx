@@ -53,29 +53,28 @@ let last = -1;
 const clock = {react: 0, gl: 0, copy: 0};
 window.clock = clock;
 /** Draw one moment and return it as a JPEG. Any frame can be drawn on its own, in any order. */
-window.draw = async (t, {quality = .93, captions = true} = {}) => {
+window.draw = async (t, {quality = .93, captions = true, cover = false} = {}) => {
     const frame = Math.round(t * data.fps);
-    const paint = async () => {
-        let q = performance.now();
+    const commit = async () => {
+        const q = performance.now();
         flushSync(() => root.render(<Scene t={t} frame={frame} film={data} />));
         clock.react += performance.now() - q;
         await new Promise(done => setTimeout(done, 0));
-        q = performance.now();
-        advance(frame / data.fps * 1000, true);
-        clock.gl += performance.now() - q;
     };
-    await paint();
-    // A new set is drawn twice: the first pass builds it and its shadows.
+    // Setup traverses mounted meshes on the second commit to bind metal environment maps.
+    // Only then advance the frame. Three builds shadows during that same render.
+    await commit();
     const shot = data.timeline.shots.findIndex(s => t < s.end - 1e-6);
-    if (shot !== last) { await paint(); last = shot; }
+    if (shot !== last) { await commit(); last = shot; }
+    const q = performance.now();
+    advance(frame / data.fps * 1000, true);
+    clock.gl += performance.now() - q;
     ink.imageSmoothingQuality = 'high';
     ink.drawImage(canvas, 0, 0, sheet.width, sheet.height);
+    // Save the clean poster before applying the caption to this same frame.
+    const poster = cover ? sheet.toDataURL('image/jpeg', .92).slice(23) : undefined;
     const text = captions ? caption(t) : '';
-    const blob = await new Promise(done => sheet.toBlob(done, 'image/jpeg', quality));
-    const bytes = new Uint8Array(await blob.arrayBuffer());
-    let out = '';
-    for (let i = 0; i < bytes.length; i += 32768) out += String.fromCharCode(...bytes.subarray(i, i + 32768));
-    return {jpeg: btoa(out), text};
+    return {jpeg: sheet.toDataURL('image/jpeg', quality).slice(23), text, poster};
 };
 
 /** Costume sheet, for the tests. */

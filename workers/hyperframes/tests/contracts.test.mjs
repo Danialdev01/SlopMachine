@@ -145,3 +145,16 @@ test('phrase breaks avoid leaving short connective words at the end when possibl
     assert.deepEqual(cues.map(cue => cue.text), ['Look', 'at the leaf,', 'then follow', 'its veins.']);
     assert.equal(keywordIndex(cues[1].text), 2);
 });
+
+test('faceless push-ins enlarge only the active marker inside the art boundary',()=>{
+    for(let i=0;i<5;i++){
+        const svg=faceless({i,t:0.5,visual:1},5);
+        assert.ok(svg.startsWith('<g><path'));
+        const markers=[...svg.matchAll(/translate\((\d+) [^)]+\) scale\(([\d.]+)\)/g)];
+        assert.equal(markers.length,5);
+        markers.forEach(([,x,k],j)=>{
+            assert.equal(Number(k),i===j?1.35:1);
+            assert.ok(x-33*k>=0 && Number(x)+33*k<=440);
+        });
+    }
+});

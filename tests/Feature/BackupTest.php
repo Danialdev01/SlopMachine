@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Console\Commands\BackupDatabase;
 use App\Services\OwnerProvisioner;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
@@ -62,5 +63,13 @@ final class BackupTest extends TestCase
         file_put_contents($file, 'tampered', FILE_APPEND);
         $this->artisan('studio:restore', ['file' => $file, 'target' => 'restored'])->assertFailed();
         $this->assertFileDoesNotExist("$this->dir/restored.sqlite");
+    }
+
+    public function test_client_tools_come_from_config_so_a_cached_config_keeps_them(): void
+    {
+        config(['studio.pg_bindir' => '/opt/pg/bin/']);
+        $this->assertSame('/opt/pg/bin/pg_dump', BackupDatabase::tool('pg_dump'));
+        config(['studio.pg_bindir' => null]);
+        $this->assertSame('pg_dump', BackupDatabase::tool('pg_dump'));
     }
 }

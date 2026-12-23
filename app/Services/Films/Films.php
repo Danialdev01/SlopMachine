@@ -41,10 +41,28 @@ final class Films
         return ['film' => $film ? self::read($brand, $film) : null,
             'films' => self::cards($brand, limit: 8),
             'writers' => Writers::options($brand),
-            'templates' => [['id' => SkillKit::ID, 'name' => '3D Animated Template', 'about' => 'Simple characters in lit 3D worlds, filmed by a moving camera.', 'ready' => SkillKit::reason() === null, 'reason' => SkillKit::reason()], Explainer::card($film)],
+            'templates' => self::templates($film),
+            // A new video starts on the skill this brand used last.
+            'lastTemplate' => self::table($brand)->whereNotNull('template')->latest('updated_at')->orderByDesc('id')->value('template'),
             'styles' => Styles::page(), 'voice' => self::voice($brand), 'vocabulary' => FilmContract::vocabulary(),
             'stories' => array_map(fn ($id, $s) => ['id' => $id, 'label' => $s['label'], 'about' => $s['about']], array_keys(Craft::STORIES), Craft::STORIES),
             'limits' => self::LIMITS];
+    }
+
+    /** The three skills a video can be made with, in the order the Idea step shows them. */
+    public static function templates(?object $film): array
+    {
+        return [['id' => SkillKit::ID, 'name' => '3D Animated', 'about' => 'Simple characters in lit 3D worlds, filmed by a moving camera.', 'ready' => SkillKit::reason() === null, 'reason' => SkillKit::reason()], Explainer::card($film), Orbital::card()];
+    }
+
+    /** Why this skill cannot draw now, or null. */
+    public static function unready(string $template, ?object $film = null): ?string
+    {
+        return match ($template) {
+            Explainer::ID => Explainer::reason($film),
+            Orbital::ID => Orbital::reason(),
+            default => SkillKit::reason(),
+        };
     }
 
     /** Saved videos as cards, latest work first. A film is a draft until its video is made. */
@@ -90,6 +108,8 @@ final class Films
             'writer' => $film->writer, 'model' => $film->model, 'links' => json_decode($film->links, true),
             'images' => array_map(fn ($i) => ['id' => $i['id'], 'name' => $i['name'], 'url' => $url($i['file'])], json_decode($film->images, true)),
             'step' => self::step($film), 'template' => $film->template, 'style' => $film->style, 'plan' => $plan, 'version' => (int) $film->version, 'approved' => $film->approved === null ? null : (int) $film->approved,
+            'caption_preview' => $film->template === Explainer::ID && $shown !== []
+                && (json_decode((string) $film->scene, true)['code'] ?? null) === Explainer::fallback(),
             'previews' => $shown, 'preview_stale' => $plan !== null && self::stale($film) !== [], 'stale_shots' => self::stale($film),
             'designs' => $plan ? array_map(fn ($d) => ['kind' => $d['kind'], 'id' => $d['id'], 'url' => $url($d['file']), 'stale' => $d['digest'] !== self::designDigest($film, $plan, $d['kind'], $d['id'])],
                 json_decode((string) $film->designs, true)['images'] ?? []) : [],
@@ -116,12 +136,23 @@ final class Films
         };
     }
 
-    /** The latest job, started if it is waiting. One that outlived its lease was lost with its worker. */
+    /**
+     * The latest job, started if it is waiting. One that outlived its lease was lost with its worker. A preview
+     * or design job that never started within its budget has expired; a running one keeps its lease current,
+     * so a slow scene writer is not cut off here.
+     */
     public static function job(string $film): ?object
     {
         $job = DB::table('film_jobs')->where('film_id', $film)->latest()->orderByDesc('id')->first();
+        if (in_array($job?->kind, ['preview', 'designs'], true) && $job->state === 'queued'
+            && $job->created_at <= now()->subSeconds($job->kind === 'designs' ? PreviewBudget::DESIGN_SECONDS : PreviewBudget::SECONDS)->toDateTimeString()) {
+            DB::table('film_jobs')->where('id', $job->id)->where('state', 'queued')
+                ->update(['state' => 'failed', 'error' => $job->kind === 'designs' ? 'Cast and sets reached the five-minute limit. Try again.' : 'The preview reached the five-minute limit. Try again.', 'updated_at' => now()]);
+            $job = DB::table('film_jobs')->find($job->id);
+        }
         if ($job?->state === 'running' && $job->lease_until < now()->toDateTimeString()) {
-            DB::table('film_jobs')->where('id', $job->id)->where('state', 'running')->update(['state' => 'failed', 'error' => 'The work stopped unexpectedly. Try again.', 'updated_at' => now()]);
+            DB::table('film_jobs')->where('id', $job->id)->where('state', 'running')->where('lease_until', $job->lease_until)
+                ->update(['state' => 'failed', 'error' => 'The work stopped unexpectedly. Try again.', 'updated_at' => now()]);
             $job = DB::table('film_jobs')->find($job->id);
         }
         if ($job?->state === 'queued') {
@@ -135,6 +166,9 @@ final class Films
     /** A preview frame is current while nothing it shows has changed. */
     public static function digest(array $plan, int $shot): string
     {
+        if (Orbital::is($plan)) {
+            return Orbital::digest($plan, $shot);
+        }
         $s = $plan['shots'][$shot];
         unset($s['direction'], $s['sound'], $s['visual'], $s['beat'], $s['speaker']);
         $used = array_merge(array_column($s['actors'], 'id'), array_column($s['props'], 'kind'));
@@ -150,6 +184,9 @@ final class Films
      */
     public static function sheet(array $plan): array
     {
+        if (Orbital::is($plan)) {
+            return Orbital::sheet();
+        }
         $shots = $plan['shots'];
         $where = fn (callable $uses) => current(array_filter($shots, $uses)) ?: $shots[0];
         $base = fn (array $from, string $line, string $visual) => ['beat' => mb_substr($line, 0, 40), 'speaker' => 'narrator', 'line' => $line, 'direction' => '', 'visual' => $visual,
@@ -181,6 +218,9 @@ final class Films
     /** A design is current while its item, the style and the template are unchanged. */
     public static function designDigest(object $film, array $plan, string $kind, string $id): string
     {
+        if (Orbital::is($plan)) {
+            return Orbital::designDigest($plan, $id);
+        }
         $item = match ($kind) {
             'cast' => current(array_filter($plan['cast'], fn ($c) => $c['id'] === $id)),
             'object' => current(array_filter($plan['objects'], fn ($o) => $o['id'] === $id)),
@@ -219,7 +259,8 @@ final class Films
             $images[] = self::picture($id, $upload);
         }
         $row = ['title' => $data['title'], 'description' => $data['description'], 'language' => $data['language'], 'seconds' => $data['seconds'],
-            'writer' => $data['writer'], 'model' => $data['model'], 'style' => $data['style'] ?? null, 'links' => json_encode($data['links'], JSON_THROW_ON_ERROR), 'images' => json_encode($images, JSON_THROW_ON_ERROR), 'updated_at' => now()];
+            'writer' => $data['writer'], 'model' => $data['model'], 'style' => $data['style'] ?? null, 'links' => json_encode($data['links'], JSON_THROW_ON_ERROR), 'images' => json_encode($images, JSON_THROW_ON_ERROR), 'updated_at' => now()]
+            + (isset($data['template']) ? ['template' => $data['template']] + ($film ? self::switched($film, $data['template']) : []) : []);
         if ($film) {
             self::table($brand)->where('id', $id)->update($row);
             foreach (array_diff(array_column(json_decode($film->images, true), 'file'), array_column($images, 'file')) as $file) {
@@ -291,10 +332,25 @@ final class Films
 
     public static function choose(object $brand, object $film, string $template): void
     {
-        // Another template draws other pictures, so its stills and their approval go.
-        $redraw = $film->template !== null && $film->template !== $template ? ['previews' => '{}', 'approved' => null] : [];
-        self::table($brand)->where('id', $film->id)->whereNotNull('plan')->update(['template' => $template, 'updated_at' => now()] + $redraw)
+        self::table($brand)->where('id', $film->id)->whereNotNull('plan')->update(['template' => $template, 'updated_at' => now()] + self::switched($film, $template))
             ?: throw ValidationException::withMessages(['film' => 'Write the draft first.']);
+    }
+
+    /**
+     * What changing skill clears. Another skill draws other pictures, so its stills and their approval go.
+     * Orbital's draft has another shape than the film plan, so moving to or from it starts a new draft.
+     */
+    public static function switched(object $film, string $template): array
+    {
+        if ($film->template === $template || $film->template === null && $film->plan === null) {
+            return [];
+        }
+        $redraw = ['previews' => '{}', 'approved' => null];
+        if ($film->plan !== null && Orbital::is(json_decode($film->plan, true)) !== ($template === Orbital::ID)) {
+            $redraw += ['plan' => null, 'designs' => null, 'scene' => null];
+        }
+
+        return $redraw;
     }
 
     public static function approve(object $brand, object $film): void
@@ -338,8 +394,24 @@ final class Films
     public static function delete(object $brand, object $film): void
     {
         self::cancel($film);
+        // The AI's own output stays in film-logs for review. Pictures the owner added go.
+        $own = array_column(json_decode($film->images, true), 'file');
+        FilmLog::retain($film->id, array_map(fn ($file) => self::folder($film->id)."/$file", array_diff(self::assets($film), $own)));
         self::table($brand)->where('id', $film->id)->delete();
         File::deleteDirectory(self::folder($film->id));
+    }
+
+    /** Only committed assets may be downloaded or retained after a job. */
+    public static function assets(object $film): array
+    {
+        $video = json_decode((string) $film->video, true);
+
+        return array_filter([
+            ...array_column(json_decode($film->images, true), 'file'),
+            ...array_column(json_decode($film->previews, true) ?: [], 'file'),
+            ...array_column(json_decode((string) $film->designs, true)['images'] ?? [], 'file'),
+            $video['file'] ?? null, $video['cover'] ?? null,
+        ]);
     }
 
     /** A stored file of this film, or null. Names are made by the studio. */
@@ -347,6 +419,7 @@ final class Films
     {
         $path = self::folder($film->id)."/$name";
 
-        return preg_match('/^[a-z0-9-]{1,80}\.(?:jpg|mp4)$/D', $name) && is_file($path) && ! is_link($path) ? $path : null;
+        return preg_match('/^[a-z0-9-]{1,80}\.(?:jpg|mp4)$/D', $name) && in_array($name, self::assets($film), true)
+            && is_file($path) && ! is_link($path) ? $path : null;
     }
 }

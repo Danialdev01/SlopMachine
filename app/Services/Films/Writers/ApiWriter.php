@@ -3,6 +3,8 @@
 namespace App\Services\Films\Writers;
 
 use App\Services\External\Services;
+use App\Services\Films\FilmLog;
+use App\Services\Films\PreviewBudget;
 use App\Support\ServiceFailed;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
@@ -53,6 +55,8 @@ abstract class ApiWriter
 
     protected static function http(int $timeout = self::TIMEOUT): PendingRequest
     {
+        $timeout = min($timeout, max(0.1, PreviewBudget::remaining(true)));
+
         return Http::acceptJson()->asJson()->connectTimeout(15)->timeout($timeout)->withoutRedirecting();
     }
 
@@ -61,8 +65,11 @@ abstract class ApiWriter
         try {
             $response = $request();
         } catch (ConnectionException) {
+            PreviewBudget::check(true);
             throw new ServiceFailed(static::SERVICE.'_unreachable', static::name().' did not answer in time. Check your provider dashboard before trying again.');
         }
+        // A background answer is polled; only the finished one is worth keeping.
+        in_array($response->json('status'), ['queued', 'in_progress'], true) || FilmLog::raw((string) json_encode($response->json() ?? ['status' => $response->status(), 'body' => $response->body()], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
         if ($response->successful()) {
             return $response;
         }

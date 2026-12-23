@@ -24,7 +24,7 @@ final class BackupDatabase extends Command
 
     public static function tool(string $name): string
     {
-        return ($dir = env('PG_BINDIR')) ? rtrim($dir, '/')."/$name" : $name;
+        return ($dir = config('studio.pg_bindir')) ? rtrim($dir, '/')."/$name" : $name;
     }
 
     public static function pgArgs(Connection $db): array

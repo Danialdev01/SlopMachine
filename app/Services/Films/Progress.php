@@ -26,6 +26,8 @@ final class Progress
 
     private string $detail = '';
 
+    private ?int $stepStarted = null;
+
     private ?array $estimate = null;
 
     private float $saved = 0;
@@ -44,6 +46,7 @@ final class Progress
             $this->index = $at;
             $this->share = 0;
         }
+        $this->stepStarted = time();
         $this->label = $label ?? $name;
         [$this->done, $this->total, $this->detail, $this->estimate] = [0, 0, '', null];
 
@@ -155,9 +158,10 @@ final class Progress
             return $this;
         }
         $this->saved = microtime(true);
+        FilmLog::event('progress', ['stage' => $this->current(), 'label' => $this->label, 'done' => $this->done, 'total' => $this->total, 'detail' => $this->detail, 'percent' => round($this->percent, 1)]);
         DB::table('film_jobs')->where('id', $this->job)->where('state', 'running')->update(['progress' => json_encode([
             'step' => FilmContract::text($this->label, 80), 'index' => $this->index + 1, 'steps' => count($this->steps), 'percent' => round($this->percent, 1),
-            'done' => $this->done, 'total' => $this->total, 'detail' => FilmContract::text($this->detail, 80), 'estimate' => $this->estimate,
+            'step_started' => $this->stepStarted, 'done' => $this->done, 'total' => $this->total, 'detail' => FilmContract::text($this->detail, 80), 'estimate' => $this->estimate,
         ], JSON_THROW_ON_ERROR), 'updated_at' => now()]);
 
         return $this;

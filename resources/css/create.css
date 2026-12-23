@@ -2002,6 +2002,7 @@ dialog.create-style-dialog {
     .create-speaker-pick {
         display: flex;
         align-items: center;
+        padding: 10px 14px 0;
         gap: 8px;
         font-size: 12px;
         font-weight: 600;
@@ -2027,6 +2028,7 @@ dialog.create-style-dialog {
             justify-content: center;
             padding: 0 8px;
             font-size: 13px;
+            text-align: center;
             flex-direction: column;
             height: auto;
             gap: 4px;
@@ -2039,6 +2041,334 @@ dialog.create-style-dialog {
         }
         .create-progress-percent {
             margin-left: 0;
+        }
+    }
+}
+
+/* Skill: three cards on the Idea step. */
+.studio .create .create-skills {
+    display: grid;
+    gap: 10px;
+    legend {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 2px 8px;
+        margin-bottom: 10px;
+        small {
+            color: var(--muted);
+            font-size: 13px;
+        }
+    }
+}
+.studio .create .create-skill-list {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+}
+.studio .create .create-skill {
+    position: relative;
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr);
+    grid-template-rows: auto auto 1fr;
+    gap: 2px 12px;
+    padding: 14px;
+    border: 1px solid var(--line, #d9d9de);
+    border-radius: 12px;
+    background: white;
+    cursor: pointer;
+    transition: border-color 90ms ease, background-color 90ms ease;
+    input {
+        position: absolute;
+        opacity: 0;
+        pointer-events: none;
+    }
+    .create-skill-icon {
+        grid-row: 1 / 3;
+        display: grid;
+        place-items: center;
+        width: 36px;
+        height: 36px;
+        border-radius: 9px;
+        background: #f3f4f1;
+        color: #3c3c43;
+    }
+    strong {
+        font-size: 15px;
+        font-weight: 650;
+        line-height: 1.3;
+    }
+    em {
+        font-style: normal;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--muted);
+        line-height: 1.4;
+    }
+    small {
+        grid-column: 1 / -1;
+        margin-top: 8px;
+        color: var(--muted);
+        font-size: 13px;
+        line-height: 1.45;
+    }
+    &:hover {
+        background: #fafaf9;
+    }
+    &:has(:checked) {
+        border-color: #8fbf45;
+        background: #f6fcea;
+        box-shadow: inset 0 0 0 1px #8fbf45;
+        .create-skill-icon {
+            background: #d9f59b;
+            color: #2f4a08;
+        }
+        em {
+            color: #41650f;
+        }
+    }
+    &:has(:focus-visible) {
+        outline: 2px solid #4f7a15;
+        outline-offset: 2px;
+    }
+    &[data-off] {
+        cursor: default;
+        background: #fafafa;
+        strong,
+        .create-skill-icon {
+            opacity: 0.55;
+        }
+        small {
+            color: #8a5a00;
+        }
+    }
+}
+@media (max-width: 760px) {
+    .studio .create .create-skill-list {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .studio .create .create-skill small {
+        grid-column: 2;
+        margin-top: 2px;
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .studio .create .create-skill {
+        transition: none;
+    }
+}
+.studio .create .create-fixed-length {
+    display: grid;
+    gap: 6px;
+    strong {
+        font-weight: 500;
+        font-size: 14px;
+    }
+    span {
+        display: grid;
+        align-items: center;
+        height: 40px;
+        padding: 0 14px;
+        border: 1px dashed var(--line, #d9d9de);
+        border-radius: 9px;
+        color: var(--muted);
+        font-size: 14px;
+    }
+}
+
+/* Orbital: words on the screens and one spoken line per beat. */
+.studio .create .create-orbital {
+    display: grid;
+    gap: 28px;
+    max-width: 860px;
+    .create-orbital-intro {
+        color: var(--muted);
+        font-size: 14px;
+        max-width: 68ch;
+        kbd {
+            font: 600 13px/1 'DM Mono', ui-monospace, monospace;
+            padding: 1px 5px;
+            border: 1px solid var(--line);
+            border-radius: 5px;
+            background: #f7f7f8;
+            color: var(--fg, #18181b);
+        }
+    }
+    .create-post {
+        display: grid;
+        gap: 14px;
+        padding-top: 8px;
+    }
+}
+.studio .create .create-orbital-beats {
+    display: grid;
+    gap: 14px;
+}
+.studio .create .create-orbital-beat {
+    display: grid;
+    gap: 16px;
+    padding: 18px 20px 20px;
+    border: 1px solid var(--line, #d9d9de);
+    border-radius: 14px;
+    background: white;
+    .create-orbital-head {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        align-items: baseline;
+        gap: 2px 10px;
+        > span {
+            grid-row: 1 / 3;
+            align-self: start;
+            display: grid;
+            place-items: center;
+            width: 26px;
+            height: 26px;
+            border-radius: 50%;
+            background: #18181b;
+            color: white;
+            font: 650 13px/1 'DM Sans Variable', sans-serif;
+        }
+        h2 {
+            font-size: 16px;
+        }
+        small {
+            color: var(--muted);
+            font-size: 13px;
+        }
+    }
+}
+.studio .create .create-orbital-screens {
+    display: grid;
+    gap: 8px;
+    > span {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--muted);
+    }
+}
+.studio .create .create-orbital-labels {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+    gap: 8px;
+}
+.studio .create .create-orbital-label {
+    position: relative;
+    display: block;
+    input {
+        padding-right: 46px;
+        font: 650 14px/1.3 'DM Mono', ui-monospace, monospace;
+        letter-spacing: 0.02em;
+        text-transform: uppercase;
+    }
+    small {
+        position: absolute;
+        right: 10px;
+        top: 50%;
+        translate: 0 -50%;
+        font-size: 11px;
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+        pointer-events: none;
+    }
+}
+.studio .create [data-over] {
+    color: #b42318 !important;
+    font-weight: 650;
+}
+.studio .create .create-orbital input[aria-invalid],
+.studio .create .create-orbital textarea[aria-invalid] {
+    border-color: #e5a29b;
+    background: #fff8f7;
+}
+.studio .create .create-orbital-keyword {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    input {
+        width: 132px;
+        font: 650 16px/1.3 'DM Mono', ui-monospace, monospace;
+        letter-spacing: 0.3em;
+        text-transform: uppercase;
+    }
+    ol {
+        display: flex;
+        gap: 6px;
+    }
+    li {
+        display: grid;
+        place-items: center;
+        width: 34px;
+        height: 30px;
+        border-radius: 6px;
+        background: #18181b;
+        color: #d9f59b;
+        font: 700 15px/1 'Anton', 'DM Sans Variable', sans-serif;
+    }
+}
+.studio .create .create-orbital-line {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 220px);
+    gap: 10px 12px;
+    padding-top: 14px;
+    border-top: 1px solid var(--edge, #ececef);
+    label {
+        display: grid;
+        gap: 6px;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--muted);
+        margin: 0;
+    }
+    label > span {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+    }
+    small {
+        font-weight: 500;
+        font-variant-numeric: tabular-nums;
+    }
+    textarea,
+    input {
+        color: var(--fg, #18181b);
+        font-size: 15px;
+    }
+}
+@media (max-width: 760px) {
+    .studio .create .create-orbital-beat {
+        padding: 16px;
+    }
+    .studio .create .create-orbital-line {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .studio .create .create-orbital-labels {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+.studio .create .create-orbital-cast {
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    .create-card {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .create-card-body strong {
+        font-size: 14px;
+        font-weight: 650;
+    }
+}
+.studio .create .create-orbital-screens > .create-orbital-label {
+    max-width: 280px;
+}
+@media (max-width: 760px) {
+    .studio .create .create-orbital-cast {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+        .create-card {
+            padding: 8px;
+            gap: 8px;
+        }
+        .create-card-body strong {
+            font-size: 13px;
         }
     }
 }

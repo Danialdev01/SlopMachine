@@ -59,7 +59,12 @@ export function Problem({
     return (
         <div className="create-problem" role="alert">
             <CircleAlert size={18} aria-hidden="true" />
-            <div>{children}</div>
+            <div>
+                {children}
+                {typeof children === "string" && /modal.*(token|credential|access denied|permission)/i.test(children) && (
+                    <> <a href="/ai-provider">Check Modal connection</a></>
+                )}
+            </div>
             {action}
         </div>
     );
@@ -154,9 +159,11 @@ export function Progress({
     const p = job.progress;
     const { percent, estimate } = percentOf(job, Date.now());
     const share = percent === null ? null : percent / 100;
+    // A writer's share of the bar is a weight, never a measure of render speed.
+    const stageSeconds = p?.step_started ? Date.now() / 1000 - p.step_started : 0;
     const left =
-        share && share > 0.04 && share < 1 && elapsed > 10
-            ? (elapsed * (1 - share)) / share
+        !queued && p && p.done >= 2 && p.total > p.done && stageSeconds >= 10
+            ? (stageSeconds * (p.total - p.done)) / p.done
             : null;
     const detail =
         p?.detail ||
@@ -209,7 +216,7 @@ export function Progress({
                             (left < 90
                                 ? "a minute"
                                 : Math.round(left / 60) + " minutes") +
-                            " left"}
+                            " left in this step"}
                 </span>
                 <button
                     type="button"

@@ -134,7 +134,10 @@ function Room({ data }: { data: CreateData }) {
     });
     const ai = {
         ...picked,
-        set: (writer: string, model: string) => pick({ writer, model }),
+        set: (writer: string, model: string) => {
+            pick({ writer, model });
+            if (film) act("writer", { writer, model });
+        },
     };
     const [narration, narrate] = useState<Pick<Narration, "voice" | "model">>({
         voice: data.voice.reason ? "studio" : "elevenlabs",
@@ -308,7 +311,7 @@ function Room({ data }: { data: CreateData }) {
                         onClick={() => {
                             if (
                                 confirm(
-                                    `Delete “${film.title}” with its draft, preview and video?`,
+                                    `Delete “${film.title}” with its draft, preview and video? The AI’s logs and earlier output stay on the server for review.`,
                                 )
                             )
                                 act("", {}, undefined, "delete");

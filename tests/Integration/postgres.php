@@ -5,6 +5,7 @@ use App\Console\Commands\TransferDatabase;
 use App\Jobs\RunWorkflowStep;
 use App\Services\Catalogue;
 use App\Services\Cuts;
+use App\Services\Films\Films;
 use App\Services\Learning;
 use App\Services\MediaLibrary;
 use App\Services\Metrics;
@@ -37,6 +38,8 @@ require __DIR__.'/support.php';
 $app = require __DIR__.'/../../bootstrap/app.php';
 checkDrill(! $app->configurationIsCached(), 'Use a checkout without cached configuration.');
 $app->make(Kernel::class)->bootstrap();
+// Let PHP exit nonzero on uncaught exceptions in this standalone drill.
+restore_exception_handler();
 $test = drillName();
 $restore = $test.'_restore';
 config([
@@ -234,6 +237,11 @@ try {
     DB::table('studio_connections')->update(['settings' => '{"voice_id":"drill","model":"x"}']);
     DB::table('topic_candidates')->update(['invented' => '["A made-up cafe"]']);
     DB::table('plan_render_attempts')->update(['runner' => 'modal']);
+    $film = Films::save($brands[0], null, ['title' => 'Roti', 'description' => 'A café', 'language' => 'ms', 'seconds' => 30,
+        'writer' => 'manual', 'model' => null, 'links' => [], 'template' => 'animated_3d'], []);
+    DB::table('film_jobs')->insert($now + ['id' => (string) Str::uuid(), 'film_id' => $film, 'version' => 0,
+        'kind' => 'preview', 'input' => '{}', 'state' => 'cancelled']);
+    DB::table('film_timings')->insert(['timing_key' => 'preview', 'seconds' => 15, 'created_at' => now()]);
     Cache::put('drill', 'disposable', 60);
     $source = DB::connection('drill');
     $empty = array_filter(TransferDatabase::TABLES, fn ($t) => ! $source->table($t)->exists());

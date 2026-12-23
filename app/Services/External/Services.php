@@ -76,9 +76,13 @@ final class Services
     }
 
     /** Hold units before contacting the service. The same operation is never held twice. */
-    public static function hold(object $brand, string $service, string $key, int $units): string
+    public static function hold(object $brand, string $service, string $key, int $units, string $hardware = 'cpu', string $workload = 'render'): string
     {
-        return DB::transaction(function () use ($brand, $service, $key, $units) {
+        return DB::transaction(function () use ($brand, $service, $key, $units, $hardware, $workload) {
+            // Take a write lock before reading even on SQLite.
+            if ($service === 'modal') {
+                DB::table('modal_budget_lock')->where('id', 1)->update(['id' => 1]);
+            }
             DB::table('workspaces')->where('id', $brand->workspace_id)->lockForUpdate()->first();
             $cap = self::cap($service);
             $used = self::used($brand->workspace_id, $service);
@@ -89,16 +93,17 @@ final class Services
                 throw new ServiceFailed($service.'_repeat', 'This request was already sent. Check its result before trying again.');
             }
             $id = (string) Str::uuid();
-            DB::table('service_usage')->insert(['id' => $id, 'workspace_id' => $brand->workspace_id, 'brand_id' => $brand->id, 'service' => $service,
+            $cost = $service === 'modal' ? ModalBudget::reservation($units, $hardware, $workload) : [];
+            DB::table('service_usage')->insert($cost + ['id' => $id, 'workspace_id' => $brand->workspace_id, 'brand_id' => $brand->id, 'service' => $service,
                 'unit' => self::UNITS[$service], 'operation_key' => $key, 'reserved' => $units, 'created_at' => now(), 'updated_at' => now()]);
 
             return $id;
         }, 3);
     }
 
-    public static function settle(string $id, int $used, ?string $reference = null): void
+    public static function settle(string $id, int $used, ?string $reference = null, ?int $elapsedMs = null, ?string $fallback = null): void
     {
-        self::close($id, 'settled', $used, $reference);
+        self::close($id, 'settled', $used, $reference, $elapsedMs, $fallback);
     }
 
     public static function release(string $id): void
@@ -112,10 +117,10 @@ final class Services
         self::close($id, 'unknown', null);
     }
 
-    private static function close(string $id, string $state, ?int $used, ?string $reference = null): void
+    private static function close(string $id, string $state, ?int $used, ?string $reference = null, ?int $elapsedMs = null, ?string $fallback = null): void
     {
         DB::table('service_usage')->where('id', $id)->where('state', 'held')
-            ->update(['state' => $state, 'used' => $used, 'reference' => $reference ? mb_substr($reference, 0, 160) : null, 'updated_at' => now()]);
+            ->update(['state' => $state, 'used' => $used, 'elapsed_ms' => $elapsedMs, 'fallback_reason' => $fallback, 'used_micro' => $used === null ? null : DB::raw('rate_micro * '.(int) $used), 'reference' => $reference ? mb_substr($reference, 0, 160) : null, 'updated_at' => now()]);
     }
 
     /** Non-secret state for the AI providers page. */

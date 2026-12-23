@@ -3,6 +3,8 @@
 return [
     'node_binary' => env('STUDIO_NODE_BINARY', 'node'),
     'worker_key' => env('STUDIO_WORKER_KEY'),
+    // PostgreSQL client tools for backup and restore. Empty uses the PATH.
+    'pg_bindir' => env('PG_BINDIR'),
     // Reverse proxies (a preview tunnel or a load balancer) whose X-Forwarded-* headers are
     // trusted: empty for none, * for any, or a comma-separated list of addresses.
     'trusted_proxies' => env('TRUSTED_PROXIES', ''),

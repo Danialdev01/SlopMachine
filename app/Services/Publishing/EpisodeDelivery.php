@@ -10,6 +10,7 @@ use App\Services\Scheduling\Notices;
 use App\Services\Topics;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use ZipArchive;
@@ -205,7 +206,11 @@ final class EpisodeDelivery
             // Episodes produced before subtitle files existed have none to include.
             $subtitles = $e->subtitle_id ? PlanAssets::path($brand, $e->subtitle_id) : null;
             abort_unless(! $subtitles || hash_equals($e->subtitle_digest, hash_file('sha256', $subtitles)), 409, 'Subtitles changed.');
-            $path = tempnam(storage_path('app/private'), 'release');
+            $directory = storage_path('app/private');
+            File::ensureDirectoryExists($directory, 0700);
+            abort_unless(is_writable($directory), 503);
+            $path = tempnam($directory, 'release');
+            abort_if($path === false, 503);
             try {
                 $zip = new ZipArchive;
                 abort_unless($zip->open($path, ZipArchive::OVERWRITE) === true, 503);

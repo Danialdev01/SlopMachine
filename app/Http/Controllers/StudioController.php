@@ -14,6 +14,7 @@ use App\Services\External\ElevenLabs;
 use App\Services\External\Modal;
 use App\Services\External\Services;
 use App\Services\Films\Films;
+use App\Services\Films\RenderSelector;
 use App\Services\Films\Writers;
 use App\Services\Learning;
 use App\Services\Metrics;
@@ -106,6 +107,8 @@ class StudioController extends Controller
 
         return Inertia::render('Studio', [
             'currentPage' => $currentPage, 'pagePaths' => self::PAGE_PATHS,
+            'modalBudget' => fn () => in_array($currentPage, ['Create', 'AI providers'], true)
+                ? RenderSelector::summary() : null,
             'create' => $currentPage === 'Create' ? Films::page($brand, $request->route('film')) : null,
             'calendar' => $currentPage === 'Calendar' ? Calendar::read($brand) : null,
             'user' => $request->user()->only('name', 'email'),

@@ -139,19 +139,49 @@ test('stills: the contract, end to end through the supervisor', {timeout: 600000
             const path = join(job.dir, f.file);
             assert.ok(jpeg(path));
             assert.equal(f.sha256, createHash('sha256').update(readFileSync(path)).digest('hex'));
-            assert.equal(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', path], {encoding: 'utf8'}).trim(), '1080,1920');
+            assert.equal(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', path], {encoding: 'utf8'}).trim(), '540,960');
         }
         const p = JSON.parse(readFileSync(join(job.dir, 'progress.json'), 'utf8'));
         assert.deepEqual([p.done, p.total, p.step], [2, 2, 'frames']);
+        // A design picture is the same moment without the spoken caption over it.
+        const plain = await run({mode: 'stills', film: en, only: [1], captions: false});
+        try {
+            assert.equal(plain.code, 0, plain.err);
+            assert.ok(jpeg(join(plain.dir, 'shot-1.jpg')));
+            assert.notEqual(plain.out.files[0].sha256, job.out.files[0].sha256);
+        } finally { plain.clean(); }
     } finally { job.clean(); }
 });
+
+// Keep the full pixel and lighting cost while limiting the benchmark to six video frames.
+for (const mode of ['stills', 'video']) {
+    test(`full resolution: ${mode} and poster`, {
+        timeout: 900000,
+        skip: !process.env.FILM3D_BENCH && 'set FILM3D_BENCH=1 for the 1080p benchmark',
+    }, async t => {
+        const film = {...en, shots: [{...en.shots[0], line: 'Hi'}]};
+        const job = await run({film, mode, fps: 5});
+        try {
+            assert.equal(job.code, 0, job.err);
+            const file = join(job.dir, mode === 'video' ? job.out.cover : job.out.files[0].file);
+            assert.ok(jpeg(file));
+            t.diagnostic(createHash('sha256').update(readFileSync(file)).digest('hex'));
+            for (const path of mode === 'video' ? [file, join(job.dir, job.out.video)] : [file]) {
+                const dimensions = execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', path], {encoding: 'utf8'});
+                assert.equal(dimensions.trim(), '1080,1920');
+            }
+            if (mode === 'video') assert.equal(job.out.frames, 6);
+        } finally { job.clean(); }
+    });
+}
 
 test('video: two shots decode with synchronized picture and sound', {
     timeout: 900000,
     skip: !process.env.FILM3D_VIDEO && 'set FILM3D_VIDEO=1 to render the short MP4',
 }, async () => {
     const film = {...en, shots: en.shots.slice(0, 2)};
-    const job = await run({mode: 'video', film, width: 180, height: 320, fps: 5});
+    // At 6 fps a frame is not a whole number of milliseconds, so parts that join with a gap show up.
+    const job = await run({mode: 'video', film, width: 180, height: 320, fps: 6});
     try {
         assert.equal(job.code, 0, job.err);
         const path = join(job.dir, job.out.video);
@@ -160,6 +190,7 @@ test('video: two shots decode with synchronized picture and sound', {
         const audio = streams.find(s => s.codec_type === 'audio');
         assert.deepEqual([video.codec_name, audio.codec_name], ['h264', 'aac']);
         assert.equal(+video.nb_frames, job.out.frames);
+        assert.equal(video.avg_frame_rate, '6/1', 'every frame lasts the same time across the joins');
         assert.ok(Math.abs(+video.duration - audio.duration) < .1);
         execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-xerror', '-i', path, '-f', 'null', '-']);
     } finally { job.clean(); }
@@ -210,6 +241,7 @@ test('the request check knows parts, browsers and the design sheet', () => {
     assert.throws(() => checkRequest({...base, mode: 'stills', browsers: 0}), /browsers/);
     assert.throws(() => checkRequest({...base, mode: 'stills', sheet: true, items: []}), /design sheet/);
     assert.equal(checkRequest({...base, mode: 'stills'}).browsers, 2);
+    assert.deepEqual([checkRequest({...base, mode: 'stills'}).captions, checkRequest({...base, mode: 'stills', captions: false}).captions], [true, false]);
     assert.deepEqual(checkRequest({...base, mode: 'video-join', part: {index: 0, count: 4}}).part, {index: 0, count: 4});
 });
 

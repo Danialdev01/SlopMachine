@@ -11,6 +11,7 @@ use App\Services\Films\FilmRevision;
 use App\Services\Films\Films;
 use App\Services\Films\FilmWorker;
 use App\Services\Films\InvalidFilm;
+use App\Services\Films\Orbital;
 use App\Services\Films\SkillKit;
 use App\Services\Films\Styles;
 use App\Services\Films\Writers;
@@ -29,6 +30,9 @@ use Symfony\Component\HttpFoundation\BinaryFileResponse;
 /** The New video page: idea, research and draft, preview, generate, publish. */
 final class FilmController extends StudioController
 {
+    /** The skills a video can be made with. */
+    private const SKILLS = [Explainer::ID, SkillKit::ID, Orbital::ID];
+
     public function storeIdea(Request $request, ?string $film = null): RedirectResponse
     {
         return $this->audited($request, $film ? 'film.update' : 'film.create', $film, function () use ($request, $film) {
@@ -40,7 +44,11 @@ final class FilmController extends StudioController
                 'images' => 'sometimes|array|max:'.Films::LIMITS['images'], 'images.*' => 'file|mimes:jpg,jpeg,png,webp|max:'.Films::LIMITS['image_mb'] * 1024,
                 'keep' => 'sometimes|array|max:'.Films::LIMITS['images'], 'keep.*' => 'uuid',
                 'writer' => 'required|string|max:64', 'model' => 'nullable|string|max:100', 'style' => ['nullable', 'string', Rule::in(Styles::ids())],
-            ], ['links.*.url' => 'Use a full web address that starts with https://.']);
+                'template' => ['sometimes', 'nullable', 'string', Rule::in(self::SKILLS)],
+            ], ['links.*.url' => 'Use a full web address that starts with https://.', 'template.in' => 'Choose one of the three skills.']);
+            if (isset($data['template']) && $data['template'] !== ($row->template ?? null) && $data['template'] !== SkillKit::ID && ($reason = Films::unready($data['template'], $row))) {
+                throw ValidationException::withMessages(['template' => $reason]);
+            }
             $model = $this->model($brand, $data['writer'], $data['model'] ?? null);
             $id = Films::save($brand, $row, ['links' => array_values(array_unique($data['links'] ?? [])), 'model' => $model] + $data, $request->file('images', []), $data['keep'] ?? []);
             Studio::audit($request, $film ? 'film.update' : 'film.create', $brand, $id);
@@ -77,6 +85,9 @@ final class FilmController extends StudioController
             }
             if ($data['task'] !== 'idea' && $row->plan === null) {
                 throw ValidationException::withMessages(['film' => 'Write the draft first.']);
+            }
+            if ($row->plan !== null && Orbital::is(json_decode($row->plan, true)) && ! in_array($data['task'], Orbital::TASKS, true)) {
+                throw ValidationException::withMessages(['film' => 'Orbital videos change only their words, lines and post text.']);
             }
             if (in_array($data['task'], ['script', 'look'], true) && blank($data['wish'] ?? null)) {
                 throw ValidationException::withMessages(['wish' => 'Say what should change.']);
@@ -126,7 +137,9 @@ final class FilmController extends StudioController
     {
         $row = Films::find(Studio::current($request), $film);
 
-        return response()->json(['prompt' => FilmPrompt::draft($row, count(json_decode($row->images, true)))]);
+        $images = count(json_decode($row->images, true));
+
+        return response()->json(['prompt' => $row->template === Orbital::ID ? Orbital::prompt($row, $images) : FilmPrompt::draft($row, $images)]);
     }
 
     public function import(Request $request, string $film): RedirectResponse
@@ -143,7 +156,7 @@ final class FilmController extends StudioController
     {
         $data = $request->validate(['version' => 'required|integer|min:1', 'plan' => 'required|array']);
 
-        return $this->act($request, $film, 'plan', fn ($brand, $row) => Films::plan($brand, $row, $this->checked(fn () => FilmContract::check($data['plan']), 'plan'), (int) $data['version']));
+        return $this->act($request, $film, 'plan', fn ($brand, $row) => Films::plan($brand, $row, $this->checked(fn () => $row->template === Orbital::ID ? Orbital::check($data['plan'] + ['lines' => $data['plan']['shots'] ?? []]) : FilmContract::check($data['plan']), 'plan'), (int) $data['version']));
     }
 
     private function checked(callable $read, string $field): array
@@ -157,10 +170,11 @@ final class FilmController extends StudioController
 
     public function template(Request $request, string $film): RedirectResponse
     {
-        $data = $request->validate(['template' => ['required', Rule::in([SkillKit::ID, Explainer::ID])]]);
+        $data = $request->validate(['template' => ['required', Rule::in(self::SKILLS)]]);
 
         return $this->act($request, $film, 'template', function ($brand, $row) use ($data) {
-            if ($data['template'] === Explainer::ID && ($reason = Explainer::reason($row))) {
+            // The 3D kit can be copied after choosing it; the other skills need their engine or kit to write for.
+            if ($data['template'] !== SkillKit::ID && ($reason = Films::unready($data['template'], $row))) {
                 throw ValidationException::withMessages(['template' => $reason]);
             }
             Films::choose($brand, $row, $data['template']);
@@ -299,8 +313,7 @@ final class FilmController extends StudioController
         $reason = match (true) {
             $row->plan === null => 'Write the draft first.',
             $row->template === null => 'Choose a template first.',
-            $row->template === Explainer::ID => Explainer::reason($row),
-            default => SkillKit::reason(),
+            default => Films::unready($row->template, $row),
         };
         if ($reason) {
             throw ValidationException::withMessages(['film' => $reason]);

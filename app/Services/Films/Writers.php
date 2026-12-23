@@ -49,6 +49,10 @@ final class Writers
     public static function blocked(object $brand, object $row): ?string
     {
         if (isset(self::API[$row->platform])) {
+            if (empty($row->secret)) {
+                return 'Add an API key in AI providers first.';
+            }
+
             return Services::blocked($brand, $row->platform);
         }
 
@@ -86,16 +90,22 @@ final class Writers
                 throw new ServiceFailed('writer_image', 'A reference picture could not be read. Use JPG, PNG or WebP under 5 MB.');
             }
         }
-        $reply = match ($row->platform) {
-            'codex' => self::exclusive('codex-profile:'.$row->id, fn () => CodexSubscription::write($row->id, $model, $prompt, array_column($images, 'path'), $tick)),
+        $reply = FilmLog::call(explode(':', $operation)[2] ?? 'ask', $operation, $row->platform, $model, $prompt, $images, fn () => match ($row->platform) {
+            'codex' => self::exclusive('codex-profile:'.$row->id, fn () => CodexSubscription::write($row->id, $model, $prompt, array_column($images, 'path'), $tick, self::searches($operation))),
             'claude-code' => self::exclusive('claude-profile:'.$row->id, fn () => ClaudeSubscription::write($row->id, $row->secret === null ? null : Services::secret($row), $model, $prompt, $images, $tick)),
             default => (self::API[$row->platform])::write($brand, $row, $model, $prompt, $images, $operation),
-        };
+        });
         if (trim($reply) === '') {
             throw new ServiceFailed('writer_empty', 'The AI returned an empty reply. Try again.');
         }
 
         return $reply;
+    }
+
+    /** Scene modules are code written from the saved plan: searching the web only slows them down. */
+    public static function searches(string $operation): bool
+    {
+        return ! preg_match('/^film:[^:]+:(scene|designs):/', $operation);
     }
 
     /** @return array<string, string> model id => name */

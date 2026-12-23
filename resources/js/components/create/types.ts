@@ -79,7 +79,34 @@ export type FilmPlan = {
     objects: { id: string; name: string }[];
     sets?: SetNote[];
     shots: Shot[];
+    /** Orbital only: the words on the film's screens. */
+    words?: OrbitalWords;
 };
+/** The words on Orbital's screens. "|" breaks a label onto two lines. */
+export type OrbitalWords = {
+    hook: string[];
+    questions: string[];
+    win: string[];
+    action: string;
+    keyword: string;
+};
+export const isOrbital = (plan: FilmPlan | null | undefined): boolean =>
+    plan?.schema === "orbital.v1";
+/** Orbital's fixed beats: seconds, what the screens show, and the longest spoken line that fits. */
+export const orbitalBeats = [
+    { name: "Hook", from: 0, to: 2.52, chars: 35, shows: "Five TVs fly in, one word each" },
+    { name: "Questions", from: 2.52, to: 5.1, chars: 36, shows: "Three satellites ask, the fourth answers" },
+    { name: "Astronaut", from: 5.1, to: 10.5, chars: 80, shows: "The big claim, then three tools" },
+    { name: "Keyword", from: 10.5, to: 12.7, chars: 30, shows: "Four TVs spell the keyword" },
+] as const;
+/** Orbital's fixed cast on the design sheet. */
+export const orbitalCast: Record<string, string> = {
+    tvs: "The five TVs",
+    relay: "Satellite relay",
+    astronaut: "Astronaut and tools",
+    finale: "Four TVs and keyword",
+};
+export const ORBITAL_LABEL = 14;
 export const steps = [
     "idea",
     "draft",
@@ -121,6 +148,7 @@ export const jobPart = (job: Job | null): Part | null =>
 export type Target = { kind: "cast" | "set" | "object"; id: string };
 /** What a running job reports. Older jobs only have done, total and step. */
 export type JobProgress = {
+    step_started?: number | null;
     done: number;
     total: number;
     step: string;
@@ -173,6 +201,7 @@ export type Film = {
     plan: FilmPlan | null;
     version: number;
     approved: number | null;
+    caption_preview: boolean;
     previews: { shot: number; url: string }[];
     preview_stale: boolean;
     stale_shots: number[];
@@ -233,6 +262,8 @@ export type CreateData = {
     film: Film | null;
     films: FilmCard[];
     writers: Writer[];
+    /** The skill this brand used last; a new video starts with it. */
+    lastTemplate: string | null;
     templates: {
         id: string;
         name: string;

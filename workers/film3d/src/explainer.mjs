@@ -8,21 +8,46 @@ import {execFileSync} from 'node:child_process';
 import {existsSync, realpathSync} from 'node:fs';
 import {dirname, join, resolve, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import puppeteer from 'puppeteer-core';
+import {launch, drawingTab} from './graphics.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const MAX_SCENE = 200_000;
 
-/** Words grouped into short captions, from the timeline's word timings. */
-export function captions(timeline, size = 4) {
-    const out = [];
-    for (const shot of timeline.shots) {
-        for (let i = 0; i < shot.words.length; i += size) {
-            const group = shot.words.slice(i, i + size);
-            out.push({text: group.map(w => w.w).join(' '), start: group[0].s, end: group.at(-1).e});
+/** Words a caption should not end on (English and Malay): the phrase reads on into the next word. */
+const LEADS = new Set(['a', 'an', 'the', 'of', 'to', 'and', 'or', 'but', 'for', 'nor', 'so', 'in', 'on', 'at', 'by', 'with', 'from', 'into', 'onto',
+    'after', 'before', 'than', 'that', 'as', 'if', 'his', 'her', 'their', 'its', 'our', 'your', 'my', 'is', 'are', 'was', 'were', 'be', 'will', 'can',
+    'yang', 'dan', 'atau', 'di', 'ke', 'dari', 'untuk', 'dengan', 'pada', 'kepada', 'dalam', 'tetapi', 'tapi', 'sebab', 'kerana', 'bila', 'apabila', 'macam', 'seperti', 'ini', 'para', 'si', 'sang']);
+const bare = w => w.toLowerCase().replace(/[^\p{L}\p{N}']/gu, '');
+
+/**
+ * One shot's words split into captions of at most `size` words. Breaks favour punctuation, even lengths and no
+ * lone words, and never leave a caption ending on a word that leads into the next one when another split fits.
+ */
+export function phrases(words, size = 4) {
+    const n = words.length;
+    if (n <= size) return n ? [words] : [];
+    const target = n / Math.ceil(n / size);
+    const cost = (from, to) => {
+        const len = to - from, last = words[to - 1].w;
+        return 3 + (len - target) ** 2 + (len === 1 ? 6 : 0)
+            + (to < n && LEADS.has(bare(last)) ? 12 : 0) + (to < n && /[,.;:!?…]["'”’)]*$/.test(last) ? -2 : 0);
+    };
+    const best = [0], from = [0];
+    for (let i = 1; i <= n; i++) {
+        best[i] = Infinity;
+        for (let len = 1; len <= Math.min(size, i); len++) {
+            const c = best[i - len] + cost(i - len, i);
+            if (c < best[i]) [best[i], from[i]] = [c, i - len];
         }
     }
+    const out = [];
+    for (let i = n; i > 0; i = from[i]) out.unshift(words.slice(from[i], i));
     return out;
+}
+
+/** Words grouped into short captions, from the timeline's word timings. */
+export function captions(timeline, size = 4) {
+    return timeline.shots.flatMap(shot => phrases(shot.words, size).map(group => ({text: group.map(w => w.w).join(' '), start: group[0].s, end: group.at(-1).e})));
 }
 
 /**
@@ -81,14 +106,11 @@ export async function page(folder, scene) {
     return code => `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;background:#000}</style><body><script>window.FILM=${JSON.stringify(code).replaceAll('<', '\\u003c')};</script><script>${out.outputFiles[0].text.replaceAll('</script', '<\\/script')}</script>`;
 }
 
-/** A browser showing the scene. draw(t) returns one 1080x1920 JPEG. */
-export async function open(html, data) {
-    const browser = await puppeteer.launch({
-        executablePath: '/usr/lib/chromium/chromium', pipe: true, headless: true, protocolTimeout: 600000, defaultViewport: {width: 1080, height: 1920},
-        args: ['--no-sandbox', '--no-zygote', '--single-process', '--in-process-gpu', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--disable-dev-shm-usage', '--disable-background-networking', '--disable-crash-reporter', '--disable-breakpad', '--disable-crashpad-for-testing', '--disable-extensions', '--mute-audio', '--hide-scrollbars', '--js-flags=--max-old-space-size=768'],
-    });
+/** A browser showing the scene. draw(t) returns one scaled JPEG. */
+export async function open(html, data, width = 1080) {
+    const browser = await launch({width: 1080, height: 1920, deviceScaleFactor: width / 1080});
     try {
-        const tab = await browser.newPage(), problems = [];
+        const tab = await drawingTab(browser), problems = [];
         tab.on('pageerror', e => problems.push(String(e.message ?? e).split('\n')[0]));
         tab.on('error', () => problems.push('the drawing page ran out of memory'));
         await tab.setOfflineMode(true);

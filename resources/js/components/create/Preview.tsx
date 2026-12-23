@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Modal } from "../../DraftForm";
 import { AskAi, VoiceSummary } from "./Ai";
 import { Problem, Progress } from "./parts";
-import { active, type StepProps } from "./types";
+import { active, isOrbital, type StepProps } from "./types";
 
 /** Step 3: one still per shot. Approving them starts the video. */
 export function Preview({
@@ -42,7 +42,7 @@ export function Preview({
                 <Progress
                     job={job!}
                     title="Drawing the preview"
-                    note="One still for each shot. You can leave this page."
+                    note={isOrbital(film.plan) ? "One still for each beat, drawn at 8 samples. You can leave this page." : "One still for each shot. You can leave this page."}
                     cancel={() => act("cancel")}
                     busy={busy}
                 />
@@ -50,6 +50,12 @@ export function Preview({
             {working && job!.kind === "video" && (
                 <p className="create-note">
                     The video is being made from this preview.
+                </p>
+            )}
+            {!working && film.caption_preview && !film.preview_stale && (
+                <p className="create-note" role="status">
+                    The scene writer timed out. This preview uses animated captions.
+                    Approving it keeps this look in the full video.
                 </p>
             )}
             {failed && (
@@ -171,7 +177,7 @@ export function Preview({
                     </div>
                 </Modal>
             )}
-            {shots.length > 0 && (
+            {shots.length > 0 && !isOrbital(film.plan) && (
                 <AskAi
                     task="look"
                     shots={shots.length}

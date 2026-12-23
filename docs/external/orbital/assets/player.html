@@ -1,0 +1,31 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Orbital • Denis Holc</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0a0920;color:#fcfbff;font:15px system-ui;display:flex;align-items:center;justify-content:center;flex-direction:column;height:100dvh;gap:14px}canvas{order:1;width:min(94vw,calc((100dvh - 124px)*9/16))!important;height:auto!important;border-radius:8px}header,footer{width:min(94vw,420px);display:flex;align-items:center;justify-content:space-between;gap:14px}header{font-weight:800;letter-spacing:2px}small{color:#a394ff;font-size:11px}footer{order:2}button{background:#caff15;border:0;border-radius:6px;color:black;min-width:80px;padding:12px;font-weight:bold;cursor:pointer}input{flex:1;min-width:60px;accent-color:#caff15}output{font-variant-numeric:tabular-nums}p{position:absolute;background:#111;padding:14px}
+</style>
+<header>ORBITAL <small>@HOLCDENIS</small></header>
+<p id="status">Loading 3D scene…</p>
+<audio id="sound" src="data:audio/mpeg;base64,MUSIC_DATA"></audio>
+<footer><button id="toggle" disabled>Play</button><input aria-label="Time" type="range" min="0" max="12.69" step="0.01" value="0"><output>0.0 s</output></footer>
+<script>
+window.bundledFonts=FONT_DATA
+window.addEventListener('error',()=>document.querySelector('p').textContent='Use a WebGL 2 browser with hardware acceleration enabled.')
+</script>
+<script type="module">BUNDLE_HERE</script>
+<script type="module">
+const audio=document.querySelector('audio'),btn=document.querySelector('button'),seek=document.querySelector('input'),out=document.querySelector('output')
+if(!window.ready) await new Promise(resolve=>window.addEventListener("filmready",resolve,{once:true}))
+if(window.ready){
+ document.querySelector('p').remove()
+ if(!location.search.includes('render')){
+ let id=0
+ const draw=t=>{window.frame(t,1,'live');seek.value=t;out.textContent=t.toFixed(1)+' s'}
+ const loop=()=>{draw(Math.min(12.69,audio.currentTime));if(!audio.paused)id=requestAnimationFrame(loop)}
+ btn.disabled=false;btn.onclick=()=>audio.paused?audio.play():audio.pause()
+ audio.onplay=()=>{btn.textContent='Pause';loop()}
+ audio.onpause=()=>{btn.textContent=audio.ended?'Replay':'Play';cancelAnimationFrame(id)}
+ seek.oninput=()=>{audio.currentTime=+seek.value;draw(+seek.value)}
+ draw(0)
+ }
+}
+</script>

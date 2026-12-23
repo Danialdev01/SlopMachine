@@ -1,3 +1,4 @@
+import { ModalBudget } from "./ModalBudget";
 import { router } from "@inertiajs/react";
 import { useState, type FormEvent } from "react";
 import { useStudio } from "../context";
@@ -101,6 +102,7 @@ export function ServiceAccess({ platform }: { platform: "elevenlabs" | "modal" }
         <div className="directory-entries service-access">
             <h3>Connection</h3>
             <p>{copy.intro}</p>
+            {platform === "modal" && <ModalBudget />}
             {row && service && (
                 <section
                     className="planner-readiness"

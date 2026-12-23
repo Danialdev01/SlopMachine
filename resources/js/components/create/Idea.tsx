@@ -3,6 +3,7 @@ import { ArrowRight, ImagePlus, Plus, Sparkles, Trash2, Undo2, X } from 'lucide-
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useStudio } from '../../context'
 import { Problem, Progress } from './parts'
+import { SkillPicker } from './SkillPicker'
 import { StylePicker } from './StylePicker'
 import { active, type Act, type Ai, type CreateData, type Film, type Writer } from './types'
 
@@ -57,6 +58,7 @@ export function Idea({
         writer: string
         model: string
         style: string | null
+        template: string
     }>({
         title: film?.title ?? '',
         description:
@@ -71,8 +73,17 @@ export function Idea({
         writer: ai.writer || (first?.id ?? ''),
         model: ai.writer ? ai.model : (first?.models[0]?.id ?? ''),
         style: film?.style ?? null,
+        template:
+            film?.template ??
+            [data.lastTemplate, 'explainer', 'animated_3d', 'orbital']
+                .map((id) => data.templates.find((t) => t.id === id && t.ready))
+                .find(Boolean)?.id ??
+            '',
     })
     const { data: idea, setData, errors } = form
+    useEffect(() => {
+        if (film?.writer) form.setDefaults({ writer: film.writer, model: film.model ?? '' })
+    }, [film?.writer, film?.model])
     useEffect(() => {
         guard(form.isDirty)
         return () => guard(false)
@@ -95,6 +106,7 @@ export function Idea({
     const kept = film?.images.filter((i) => idea.keep.includes(i.id)) ?? []
     const room = limits.images - kept.length - idea.images.length
     const writer = writers.find((w) => w.id === idea.writer)
+    const orbital = idea.template === 'orbital'
     const working = active(film?.job ?? null)
     const add = (list: FileList | null) => {
         const files = [...(list ?? [])]
@@ -132,6 +144,18 @@ export function Idea({
         !!before && before.style == null && !!film?.style && idea.style === film.style
     /** Saves the idea first, so the AI and the owner always see the same one. */
     const submit = (after: (saved: Film) => void) => {
+        const crossing =
+            !!film?.plan &&
+            !!film.template &&
+            film.template !== idea.template &&
+            (film.template === 'orbital' || idea.template === 'orbital')
+        if (
+            crossing &&
+            !confirm(
+                'Orbital has its own kind of draft. Switching skill deletes this draft, its designs and preview stills. Continue?',
+            )
+        )
+            return
         form.transform((d) => ({
             ...d,
             description: d.description.trim() || d.title,
@@ -182,6 +206,8 @@ export function Idea({
                     What is the video about?
                     <input
                         name="title"
+                        pattern=".*\S.*"
+                        title="Enter a title with at least one non-space character."
                         required
                         maxLength={100}
                         placeholder="Why manhole covers are round"
@@ -245,17 +271,25 @@ export function Idea({
                     <small>
                         {!writer || writer.kind === 'manual'
                             ? 'Choose a connected AI under Who writes it to use this.'
-                            : idea.style
+                            : idea.style || idea.template !== 'explainer'
                               ? `${writer.name} rewrites the title and description.`
                               : `${writer.name} rewrites the title and description, and picks a style.`}
                     </small>
                 </div>
-                <StylePicker
-                    styles={data.styles}
-                    value={idea.style}
-                    picked={picked}
-                    change={(id) => setData('style', id)}
+                <SkillPicker
+                    templates={data.templates}
+                    value={idea.template}
+                    change={(id) => setData('template', id)}
+                    error={problem('template')}
                 />
+                {idea.template === 'explainer' && (
+                    <StylePicker
+                        styles={data.styles}
+                        value={idea.style}
+                        picked={picked}
+                        change={(id) => setData('style', id)}
+                    />
+                )}
                 <div className="create-pair">
                     <fieldset className="create-chips">
                         <legend>Language</legend>
@@ -275,6 +309,12 @@ export function Idea({
                             </label>
                         ))}
                     </fieldset>
+                    {orbital ? (
+                        <p className="create-fixed-length">
+                            <strong>Length</strong>
+                            <span>12.7 s, fixed by Orbital</span>
+                        </p>
+                    ) : (
                     <fieldset className="create-chips">
                         <legend>Length</legend>
                         {lengths.map(([seconds, name]) => (
@@ -290,6 +330,7 @@ export function Idea({
                             </label>
                         ))}
                     </fieldset>
+                    )}
                 </div>
                 <fieldset className="create-references">
                     <legend>
@@ -516,7 +557,7 @@ export function Idea({
                 {other && <Problem>{other}</Problem>}
                 <button
                     className="primary create-go"
-                    disabled={form.processing || working || !writer?.ready}
+                    disabled={form.processing || working || !writer?.ready || !idea.template}
                 >
                     {form.processing
                         ? 'Saving…'

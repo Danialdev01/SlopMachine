@@ -14,7 +14,7 @@ export function assets(style) {
     return [{id:'font_default',sha256:sha(fontBytes)},
         {id:style==='flat_cartoon'?'guide01':style,sha256:sha(readFileSync(new URL('../compositions/'+art+'.mjs',import.meta.url)))}];
 }
-export const BUILD='hf-0.10.40-v3';
+export const BUILD='hf-0.10.40-v4';
 export function compile(m) {
     const current=m.build===BUILD;
     assert.equal(m.schema,'hyperframes.v1');

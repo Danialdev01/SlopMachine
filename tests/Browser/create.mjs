@@ -36,6 +36,7 @@ const env = {
     CACHE_STORE: "database",
     QUEUE_CONNECTION: "database",
     LARAVEL_STORAGE_PATH: tmp + "/storage",
+    EXPLAINER_ROOT: process.env.EXPLAINER_ROOT || resolve("storage/app/explainer-video"),
     YOUTUBE_DRIVER: "fake",
     YOUTUBE_API_PUBLISHING: "true",
     YOUTUBE_PUBLIC_RELEASE: "false",
@@ -263,6 +264,7 @@ echo $id;`).toString();
         "claude-haiku-5-5",
     );
     // Video style: browse, search and choose one, then go back to Auto so the AI picks.
+    await click('.create-skill:has([value="explainer"])');
     await button("Browse styles");
     await visible("dialog.create-style-dialog[open]");
     await page.type("dialog [type=search]", "chalkboard");
@@ -291,6 +293,7 @@ echo $id;`).toString();
         "The bakery",
     );
     await has("The AI picks a style when you press Improve with AI");
+    await click('.create-skill:has([value="animated_3d"])');
     await button("Research and write the draft");
     await finish();
     await has("Choose the opening");
@@ -388,6 +391,7 @@ echo $id;`).toString();
     await shot("publish");
     await click(".create-steps li:nth-child(4) button");
     await has("The video is ready");
+    for (const width of [390, 820, 1440]) await fit(width);
     await shot("generate");
     await button("Change voices");
     await wish("voice", "Start hushed", "Direct the voice");

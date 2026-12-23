@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Services\Films\FilmLog;
 use App\Support\ServiceFailed;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Str;
@@ -99,6 +100,7 @@ class ClaudeSubscription
             // Process errors can contain the prompt.
             throw new ServiceFailed('claude_error', 'Claude did not finish in time. Try again or choose a faster model.');
         } finally {
+            isset($process) && $process->isStarted() && FilmLog::raw($process->getOutput(), $process->getErrorOutput());
             File::deleteDirectory($work);
         }
         match ($result['stop_reason'] ?? null) {

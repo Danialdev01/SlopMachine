@@ -3,6 +3,8 @@
 namespace Tests\Feature;
 
 use App\Services\External\Services;
+use App\Services\Films\Films;
+use App\Services\Films\FilmWorker;
 use App\Services\Films\Writers;
 use App\Services\OwnerProvisioner;
 use App\Services\Spend;
@@ -15,6 +17,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Sleep;
 use Illuminate\Support\Str;
 use Inertia\Testing\AssertableInertia as Assert;
@@ -44,6 +47,7 @@ class WritersTest extends TestCase
         $this->root = sys_get_temp_dir().'/studio-writers-'.Str::uuid();
         File::makeDirectory($this->root.'/app/private', 0700, true);
         $this->app->useStoragePath($this->root);
+        config(['logging.default' => 'writers', 'logging.channels.writers' => ['driver' => 'single', 'path' => storage_path('logs/writers.log')]]);
         $this->actingAs(OwnerProvisioner::create('Owner', 'writers@example.test', 'ExampleOwnerPassword!123'));
         $this->brand = DB::table('brands')->sole();
         config(['studio.outbound_paused' => false]);
@@ -480,5 +484,138 @@ class WritersTest extends TestCase
         $this->connect('anthropic');
         $this->get('/ai-provider')->assertDontSee(self::KEY)->assertInertia(fn (Assert $page) => $page
             ->where('connectionsList.0.writer', ['reason' => null, 'saved' => true, 'used' => 0, 'cap' => 2000000]));
+    }
+
+    private function draftFilm(string $writer, string $model): object
+    {
+        Process::fake();
+        $id = Films::save($this->brand, null, compact('writer', 'model') + [
+            'language' => 'en', 'seconds' => 60, 'title' => 'A spare key', 'description' => 'A short story',
+            'links' => [], 'template' => 'animated_3d',
+        ], []);
+
+        return Films::find($this->brand, $id);
+    }
+
+    private function draftJob(object $film, string $state, string $reason = ''): object
+    {
+        Films::start($this->brand, $film, 'draft');
+        $id = DB::table('film_jobs')->where('film_id', $film->id)->orderByDesc('id')->value('id');
+        FilmWorker::run($id);
+        $job = DB::table('film_jobs')->find($id);
+        $this->assertSame($state, $job->state, $job->error ?? '');
+        if ($reason !== '') {
+            $this->assertStringContainsStringIgnoringCase($reason, $job->error);
+        }
+        $after = Films::find($this->brand, $film->id);
+        if ($state !== 'succeeded') {
+            $this->assertSame([$film->plan, $film->version], [$after->plan, $after->version]);
+        } else {
+            $this->assertNotEmpty(json_decode($after->plan, true)['shots']);
+        }
+
+        return $after;
+    }
+
+    private function reply(): string
+    {
+        return json_encode(require base_path('tests/Fixtures/deadline.php'), JSON_THROW_ON_ERROR);
+    }
+
+    public function test_saved_writers_route_drafts_to_each_binary_and_http_endpoint(): void
+    {
+        $reply = $this->reply();
+        $codex = $this->fakeCodex(json_encode(['type' => 'item.completed', 'item' => ['type' => 'agent_message', 'text' => $reply]])."\n".'{"type":"turn.completed"}'."\n");
+        $this->fakeClaude(['subtype' => 'success', 'is_error' => false, 'result' => $reply]);
+        foreach ([['codex', $codex, 'gpt-6.3-astra'], ['claude', $this->connect('claude-code', self::TOKEN), 'claude-haiku-5-5']] as [$tool, $writer, $model]) {
+            $film = $this->draftFilm($writer, $model);
+            $this->draftJob($film, 'succeeded');
+            $args = $this->seen()['argv'];
+            $this->assertSame($this->root.'/fake-'.$tool, $args[0]);
+            $this->assertSame($film->model, $args[array_search('--model', $args, true) + 1]);
+        }
+        $urls = ['openai' => 'https://api.openai.com/v1/responses', 'anthropic' => 'https://api.anthropic.com/v1/messages', 'openrouter' => 'https://openrouter.ai/api/v1/chat/completions'];
+        Http::fake([
+            $urls['openai'] => Http::response(self::openai($reply)),
+            $urls['openai'].'/*' => Http::response([]),
+            $urls['anthropic'] => Http::response(self::claude([self::text($reply)])),
+            $urls['openrouter'] => Http::response(self::router($reply)),
+        ]);
+        foreach ($urls as $provider => $url) {
+            $film = $this->draftFilm($this->connect($provider), self::MODEL[$provider]);
+            $this->draftJob($film, 'succeeded');
+            Http::assertSent(fn (Request $r) => $r->url() === $url && $r['model'] === $film->model);
+        }
+    }
+
+    private function assertPrivate(object $film): void
+    {
+        $status = $this->getJson("/v1/films/$film->id/status")->assertOk()->getContent();
+        $page = $this->get("/create/$film->id")->assertOk()->getContent();
+        $logs = collect(File::glob(storage_path('logs/*')))->map(fn ($path) => File::get($path))->implode("\n");
+        $errors = DB::table('film_jobs')->pluck('error')->implode("\n");
+        foreach ([self::KEY, self::TOKEN, 'sk-test-SENTINEL'] as $secret) {
+            $this->assertStringNotContainsString($secret, $errors.$status.$page.$logs);
+        }
+    }
+
+    public function test_missing_credentials_fail_jobs_privately_without_requests(): void
+    {
+        $this->fakeClaude([]);
+        $this->connect('openai', 'sk-test-SENTINEL');
+        foreach (self::MODEL + ['claude-code' => 'claude-haiku-5-5', 'codex' => 'gpt-6.3-astra'] as $provider => $model) {
+            $film = $this->draftFilm($this->connect($provider, null), $model);
+            $this->draftJob($film, 'failed', isset(self::MODEL[$provider]) ? 'key' : 'sign in');
+            $this->assertPrivate($film);
+        }
+        Http::assertNothingSent();
+    }
+
+    public function test_repair_sends_validation_error_and_double_failure_preserves_draft(): void
+    {
+        $film = $this->draftFilm($this->connect('openrouter'), self::MODEL['openrouter']);
+        Http::fakeSequence()->push(self::router('broken reply'))->push(self::router($this->reply()))
+            ->push(self::router('{}'))->push(self::router('{}'));
+        $saved = $this->draftJob($film, 'succeeded');
+        $body = Http::recorded()[1][0]->body();
+        $this->assertStringContainsString('YOUR PREVIOUS REPLY', $body);
+        $this->assertStringContainsString('broken reply', $body);
+        $this->assertStringContainsString('The reply is not one complete JSON object.', $body);
+        $this->draftJob($saved, 'failed', 'usable reply');
+        Http::assertSentCount(4);
+    }
+
+    public function test_rate_limited_draft_is_safe_and_retryable(): void
+    {
+        Http::fake(['*' => Http::response('sk-test-SENTINEL', 429)]);
+        $film = $this->draftFilm($this->connect('openrouter'), self::MODEL['openrouter']);
+        $this->draftJob($film, 'failed', 'try again');
+        $this->assertPrivate($film);
+    }
+
+    public function test_cancel_during_transport_discards_the_reply(): void
+    {
+        $film = $this->draftFilm($this->connect('openrouter'), self::MODEL['openrouter']);
+        Films::plan($this->brand, $film, json_decode($this->reply(), true), 0);
+        $film = Films::find($this->brand, $film->id);
+        Http::fake(function () use ($film) {
+            $this->assertSame('running', DB::table('film_jobs')->sole()->state);
+            Films::cancel($film);
+
+            return Http::response(self::router($this->reply()));
+        });
+        $this->draftJob($film, 'cancelled');
+        Http::assertSentCount(1);
+    }
+
+    public function test_draft_spending_guards_explain_why_no_request_was_sent(): void
+    {
+        $film = $this->draftFilm($this->connect('openrouter'), self::MODEL['openrouter']);
+        Spend::setControls($this->brand->workspace_id, ['paid_enabled' => false]);
+        $this->draftJob($film, 'failed', 'paid work');
+        Spend::setControls($this->brand->workspace_id, ['paid_enabled' => true]);
+        config(['studio.openrouter.monthly_tokens' => 1000]);
+        $this->draftJob($film, 'failed', 'monthly limit');
+        Http::assertNothingSent();
     }
 }

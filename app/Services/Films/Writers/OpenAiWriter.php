@@ -2,6 +2,7 @@
 
 namespace App\Services\Films\Writers;
 
+use App\Services\Films\PreviewBudget;
 use App\Support\ServiceFailed;
 use Illuminate\Support\Sleep;
 
@@ -25,7 +26,7 @@ final class OpenAiWriter extends ApiWriter
             throw new ServiceFailed('openai_error', 'OpenAI returned an unexpected reply.');
         }
         for ($waited = 0; in_array($reply['status'] ?? '', ['queued', 'in_progress'], true); $waited += 5) {
-            if ($waited >= self::TIMEOUT) {
+            if ($waited >= self::TIMEOUT || PreviewBudget::remaining(true) <= 5) {
                 self::quietly(fn () => $http()->post(self::API."/$id/cancel"));
                 throw new ServiceFailed('openai_timeout', 'OpenAI took too long and was stopped. Try again or choose a faster model.');
             }
