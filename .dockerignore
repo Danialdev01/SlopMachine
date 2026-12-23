@@ -1,0 +1,18 @@
+# Only what the app needs. The paid skill must never enter an image.
+*
+!package.json
+!package-lock.json
+!app/
+!server/
+!worker/
+!scripts/create-admin.ts
+!public/
+!build-worker.mjs
+!react-router.config.ts
+!vite.config.ts
+!tsconfig.json
+!codex/
+!modal/
+**/__pycache__
+modal/tests
+**/.env*

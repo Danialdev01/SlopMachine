@@ -1,0 +1,8 @@
+{
+  "name": "slopmachine-renderer",
+  "private": true,
+  "dependencies": {
+    "puppeteer-core": "24.43.1",
+    "three": "0.170.0"
+  }
+}

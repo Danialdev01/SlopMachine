@@ -2,27 +2,47 @@
   "name": "slopmachine",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22.22.0"
+  },
   "scripts": {
-    "dev": "vite",
-    "build": "tsc --noEmit && vite build",
-    "typecheck": "tsc --noEmit"
+    "dev": "NODE_ENV=development react-router dev --host 0.0.0.0 --port 3000",
+    "build": "react-router build && node build-worker.mjs",
+    "start": "react-router-serve ./build/server/index.js",
+    "worker": "node --import tsx worker/index.ts",
+    "typecheck": "react-router typegen && tsc --noEmit",
+    "test": "vitest run",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "node --import tsx server/db/migrate.ts",
+    "admin": "node --import tsx scripts/create-admin.ts"
   },
   "dependencies": {
-    "@fontsource-variable/dm-sans": "^5",
-    "@fontsource-variable/manrope": "^5",
-    "@inertiajs/react": "^2",
-    "lucide-react": "^0.545.0",
-    "react": "^19",
-    "react-dom": "^19",
-    "react-icons": "^5"
+    "@fontsource-variable/bricolage-grotesque": "5.3.2",
+    "@fontsource-variable/instrument-sans": "5.3.1",
+    "@react-router/node": "8.5.5",
+    "@react-router/serve": "8.5.5",
+    "better-auth": "1.7.31",
+    "drizzle-orm": "0.45.4",
+    "isbot": "5.2.6",
+    "lucide-react": "1.96.0",
+    "pg": "8.23.1",
+    "pg-boss": "12.43.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-router": "8.5.5",
+    "zod": "4.6.7"
   },
   "devDependencies": {
-    "@types/react": "^19",
-    "@types/react-dom": "^19",
-    "@vitejs/plugin-react": "^5",
-    "laravel-vite-plugin": "^2",
-    "prettier": "^3.10.2",
-    "typescript": "^5.9",
-    "vite": "^7"
+    "@react-router/dev": "8.5.5",
+    "@types/node": "26.6.12",
+    "@types/pg": "8.23.1",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "drizzle-kit": "0.31.11",
+    "esbuild": "0.28.2",
+    "tsx": "4.23.16",
+    "typescript": "7.1.2",
+    "vite": "8.4.5",
+    "vitest": "5.1.2"
   }
 }

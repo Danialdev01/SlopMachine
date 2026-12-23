@@ -1,7 +1,0 @@
-{
-    "note": "Fixture transcript for MediaFixtures::english(). Served only by the test-only fixture transcriber.",
-    "segments": [
-        {"start_ms": 500, "end_ms": 2200, "language": "en", "text": "Why does ice float on water"},
-        {"start_ms": 3000, "end_ms": 4400, "language": "en", "text": "Because it is less dense"}
-    ]
-}
