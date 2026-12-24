@@ -81,7 +81,7 @@ Codex never calls Modal. Its answer names the times it wants to see; the worker 
 
 ## Files on our server
 
-`STORAGE_DIR/videos/<video>/` holds `vo.mp3`, `stills/`, `thumbnail.jpg` and `final.mp4`. `STORAGE_DIR/pack/` holds the uploaded ZIP and its unpacked workspace. Pack files are never served to anyone.
+`STORAGE_DIR/videos/<video>/` holds `vo.mp3`, `stills/`, `thumbnail.jpg` and `final.mp4`. `STORAGE_DIR/pack/` holds the uploaded ZIP and its unpacked workspace. Pack files are never served to anyone. The ZIP lacks the caption font every film needs, so the installation adds Montserrat (SIL Open Font License) from `server/fonts/`.
 
 ## TypeScript clients
 
