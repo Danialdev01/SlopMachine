@@ -362,7 +362,8 @@ class Job:
         tool(["ffmpeg", "-y", "-loglevel", "error", "-i", picture, "-i", sound, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-af", f"apad,atrim=0:{seconds:.6f}",
               "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-movflags", "+faststart", final])
         checks = must_pass(film_checks(final, frames, sound=True), "The finished film")
-        moment = min(input["thumbnailTime"], (frames - 1) / FPS)
+        # Half a frame early, so rounding never lands behind the last frame.
+        moment = max(0.0, min(round(input["thumbnailTime"] * FPS), frames - 1) - 0.5) / FPS
         tool(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{moment:.3f}", "-i", picture, "-frames:v", "1", "-q:v", "2", thumbnail])
         if not thumbnail.is_file():
             raise RuntimeError("The thumbnail could not be made")

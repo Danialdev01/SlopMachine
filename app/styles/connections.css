@@ -29,10 +29,10 @@ summary:hover { color: var(--ink); }
 details > :nth-child(n+2) { margin-top: .75rem; }
 .extra { border-top: 1px solid var(--line); padding-top: .5rem; }
 
-.steps { margin: 0; padding: 0; list-style: none; counter-reset: step; display: grid; gap: 1.25rem; }
-.steps li { counter-increment: step; display: grid; grid-template-columns: 1.25rem minmax(0, 1fr); gap: 0 .75rem; }
-.steps li::before { content: counter(step); font: 650 1.125rem/1.35 var(--display); color: var(--hot); }
-.steps li > :nth-child(n+2) { grid-column: 2; }
+.guide { margin: 0; padding: 0; list-style: none; counter-reset: step; display: grid; gap: 1.25rem; }
+.guide li { counter-increment: step; display: grid; grid-template-columns: 1.25rem minmax(0, 1fr); gap: 0 .75rem; }
+.guide li::before { content: counter(step); font: 650 1.125rem/1.35 var(--display); color: var(--hot); }
+.guide li > :nth-child(n+2) { grid-column: 2; }
 .code { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.25rem; margin-top: .75rem; }
 .code code { font: 650 1.75rem/1.2 ui-monospace, monospace; letter-spacing: .06em; user-select: all; }
 .time { font-variant-numeric: tabular-nums; }

@@ -77,7 +77,7 @@ Start them again and restore the `videos` volume. A video that was in progress m
 
 1. Back up the database.
 2. Deploy the new version in Dokploy. Work on Modal goes on, and the worker picks it up again. A Codex turn that was running starts again.
-3. If the renderer changed, the Modal connection says so. Press **Install again**.
+3. If the renderer changed, the worker installs it on Modal again by itself. The Modal connection shows the progress.
 
 ## If something is wrong
 

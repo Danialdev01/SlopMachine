@@ -259,7 +259,7 @@ export default function Connections({ loaderData: d, actionData }: Route.Compone
         )}
         {!c.problem && !signedIn && waiting && (c.login?.url && c.login.code ? (
           <>
-            <ol className="steps">
+            <ol className="guide">
               <li><span>Open <Out href={c.login.url}>OpenAI's sign-in page</Out> and sign in to ChatGPT.</span></li>
               <li><span>Enter this code there. Only use a code that you asked for yourself.</span><CopyCode code={c.login.code} /></li>
               <li><span>Come back here. This page notices it by itself.</span></li>

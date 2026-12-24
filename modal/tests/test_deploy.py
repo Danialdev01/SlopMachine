@@ -14,7 +14,7 @@ MODAL = Path(images.__file__).parent
 
 
 def fake_pack(root):
-    for name in ("engine/index.html", "engine/main.js", "tools/render.mjs", "tools/framecheck.mjs", "tools/lookcheck.mjs", "tools/sheet.mjs", "look_pack/a.jpg"):
+    for name in ("engine/index.html", "engine/main.js", "engine/core/Montserrat.ttf", "tools/render.mjs", "tools/framecheck.mjs", "tools/lookcheck.mjs", "tools/sheet.mjs", "look_pack/a.jpg"):
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text("x")
     return root

@@ -5,6 +5,7 @@ work.py does the work inside the containers. app.py connects both to Modal.
 """
 
 import json
+import math
 import os
 import re
 import shutil
@@ -39,7 +40,7 @@ def split(total: int, count: int) -> list:
 def draw_limit(quality: str, hardware: str, frames: int) -> int:
     """Seconds a container may spend on this many frames. server/modal.ts has the same formula."""
     speed, limit = QUALITIES[quality][hardware], TUNING["partLimit"]
-    return round(limit["base"] + speed["load"] * limit["load"] + speed["frame"] * limit["frame"] * frames)
+    return math.ceil(limit["base"] + speed["load"] * limit["load"] + speed["frame"] * limit["frame"] * frames)
 
 
 def redo_limit(tasks: int) -> int:

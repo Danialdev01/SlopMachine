@@ -58,7 +58,7 @@ h3 { margin: 0; font: 620 1rem/1.4 var(--body); }
 .facts ol ul { display: grid; gap: .125rem; margin-top: .25rem; font-size: .875rem; }
 .facts a { display: inline-block; padding: .25rem 0; color: var(--soft); overflow-wrap: anywhere; }
 .facts a:hover { color: var(--ink); }
-summary { cursor: pointer; font-weight: 560; min-height: 2.75rem; display: list-item; align-content: center; }
+summary { font-weight: 560; }
 .plan { white-space: pre-line; margin: .5rem 0 1rem; max-width: 42rem; }
 
 .intro { margin-top: .5rem; max-width: 42rem; color: var(--soft); }

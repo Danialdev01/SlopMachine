@@ -6,6 +6,7 @@ import { modal, modalReady } from "../server/modal.ts";
 import { queue, QUEUE, VIDEO_QUEUE, wake, wakeVideo } from "../server/queue.ts";
 import { ACTIVE } from "../app/render-state.ts";
 import { sweepVideos, tick } from "./pipeline/index.ts";
+import { renewRenderer } from "./modal-setup.ts";
 import { startSetup } from "./setup.ts";
 import { step } from "./steps.ts";
 
@@ -13,7 +14,7 @@ const CHECK_EVERY = Number(process.env.WORKER_CHECK_SECONDS ?? 5);
 let offer: { qualities: Quality[]; problem: string | null } = { qualities: [], problem: "Checking the connection to Modal." };
 
 async function lookAtModal() {
-  if (!modalReady()) offer = { qualities: [], problem: "Modal is not connected yet." };
+  if (!(await modalReady().catch(() => false))) offer = { qualities: [], problem: "Modal is not connected yet." };
   else {
     try { offer = { qualities: await modal.qualities(), problem: null }; }
     catch (error) { offer = { qualities: [], problem: error instanceof Error ? error.message : "Modal cannot be reached." }; }
@@ -51,6 +52,7 @@ await lookAtModal();
 await beat();
 await sweep();
 await sweepVideos();
+quietly(renewRenderer)();
 const timers = [setInterval(quietly(beat), 15_000), setInterval(quietly(lookAtModal), 60_000), setInterval(quietly(sweep), 30_000), setInterval(quietly(sweepVideos), 30_000)];
 console.log("Worker ready.");
 

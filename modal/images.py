@@ -24,7 +24,7 @@ PACK = ("engine", "tools", "look_pack")
 
 def workspace() -> Path:
     root = Path(os.environ.get("SZ_WORKSPACE") or HERE.parent / "workspace/sz-test").expanduser().resolve()
-    missing = [name for name in ("engine/index.html", "engine/main.js", "tools/render.mjs", "tools/framecheck.mjs", "tools/lookcheck.mjs", "tools/sheet.mjs") if not (root / name).is_file()]
+    missing = [name for name in ("engine/index.html", "engine/main.js", "engine/core/Montserrat.ttf", "tools/render.mjs", "tools/framecheck.mjs", "tools/lookcheck.mjs", "tools/sheet.mjs") if not (root / name).is_file()]
     if missing:
         raise SystemExit(f"The skill pack in {root} is incomplete. Missing: {', '.join(missing)}. Set SZ_WORKSPACE to the folder with the unpacked pack.")
     return root

@@ -174,7 +174,7 @@ export class Run {
     const status = await modal.job(job.id);
     if (status.state === "queued" || status.state === "running") throw new Wait(CHECK_EVERY);
     await settleCost(key, jobCost(status));
-    const result = status.state === "done" ? { id: job.id, result: status.result ?? {}, files: status.files } : { error: status.error ?? "The job on Modal was stopped." };
+    const result: JobResult | { error: string } = status.state === "done" ? { id: job.id, result: status.result ?? {}, files: status.files } : { error: status.error ?? "The job on Modal was stopped." };
     if ("error" in result && !soft) throw new Fail(result.error);
     this.closed(name, result);
     await this.save();

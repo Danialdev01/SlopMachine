@@ -36,7 +36,9 @@ async function submit(row: Render) {
   // Repeating this with the same id never starts a second render.
   let status: ModalStatus;
   try {
-    status = await modal.start(row.id, row.scene, row.quality);
+    status = await modal.start({
+      id: row.id, scene: row.scene, quality: row.quality, parts: row.partCount ?? undefined, ...(row.bundle ? { bundle: row.bundle, frames: row.totalFrames } : {}),
+    });
   } catch (error) {
     if (error instanceof ModalError && error.refused) return finish(row, "failed", error.message, row.submittedAt ? null : 0);
     throw error;
@@ -61,16 +63,17 @@ async function save(row: Render, status: ModalStatus) {
   const seen = { hardware: status.hardware, frames: Math.min(status.frames, row.totalFrames) };
   if (status.state === "failed" || status.state === "cancelled") {
     await update(row.id, seen);
-    return finish(row, status.state, status.state === "failed" ? status.error ?? "The render failed on Modal." : null, status.seconds);
+    return finish({ ...row, ...seen }, status.state, status.state === "failed" ? status.error ?? "The render failed on Modal." : null, status.seconds);
   }
   if (status.state === "done") {
     if (!status.sizeBytes || !status.sha256) throw new ModalError("Modal finished without describing the video.");
-    // The cost is final now, even if copying the video fails later.
+    // The cost is final now, even if copying the video fails later. A film stays on Modal, where its sound is added.
+    const film = row.videoId !== null;
     await db.transaction(async (tx) => {
-      await tx.update(render).set({ ...seen, state: "collecting", sizeBytes: status.sizeBytes, sha256: status.sha256, updatedAt: new Date() }).where(and(eq(render.id, row.id), inArray(render.state, ACTIVE)));
-      await settle(tx, row.id, row.quality, status.seconds);
+      await tx.update(render).set({ ...seen, ...(film ? { state: "done", finishedAt: new Date() } : { state: "collecting" }), sizeBytes: status.sizeBytes, sha256: status.sha256, updatedAt: new Date() }).where(and(eq(render.id, row.id), inArray(render.state, ACTIVE)));
+      await settle(tx, row.id, status.hardware, status.seconds);
     });
-    return true;
+    return !film;
   }
   await update(row.id, { ...seen, state: status.state === "joining" ? "joining" : "running" });
   return true;
@@ -122,7 +125,7 @@ async function troubled(row: Render, error: unknown) {
 async function finish(row: Render, state: "failed" | "cancelled", error: string | null, seconds: number | null) {
   await db.transaction(async (tx) => {
     await tx.update(render).set({ state, error, finishedAt: new Date(), updatedAt: new Date() }).where(and(eq(render.id, row.id), inArray(render.state, ACTIVE)));
-    if (seconds !== null) await settle(tx, row.id, row.quality, seconds);
+    if (seconds !== null) await settle(tx, row.id, row.hardware ?? "T4", seconds);
   });
   return false;
 }

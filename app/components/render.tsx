@@ -1,7 +1,7 @@
 import type { Render, RenderPart } from "../../server/db/schema.ts";
 
 export const dollars = (micros: number) => (micros > 0 && micros < 10_000 ? "under $0.01" : `$${(micros / 1e6).toFixed(2)}`);
-export const QUALITY = { preview: "Preview", final: "Final" } as const;
+export const QUALITY = { preview: "Preview", balanced: "Balanced", final: "Final" } as const;
 
 const LABEL: Record<Render["state"], string> = {
   queued: "Waiting to start", running: "Drawing frames", joining: "Joining the parts", collecting: "Copying the video", done: "Ready", failed: "Failed", cancelled: "Cancelled",

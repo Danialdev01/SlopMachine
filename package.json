@@ -10,6 +10,7 @@
     "build": "react-router build && node build-worker.mjs",
     "start": "react-router-serve ./build/server/index.js",
     "worker": "node --import tsx worker/index.ts",
+    "codex": "node --import tsx codex/index.ts",
     "typecheck": "react-router typegen && tsc --noEmit",
     "test": "vitest run",
     "db:generate": "drizzle-kit generate",

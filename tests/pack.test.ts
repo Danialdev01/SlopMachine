@@ -51,6 +51,14 @@ describe("installing the skill pack", () => {
     expect(readdirSync(dir).filter((name) => /\.(new|old)-/.test(name))).toEqual([]);
   });
 
+  test("adds the caption font that the ZIP lacks, and keeps one that it brings", async () => {
+    const target = path.join(dir, "font"), font = path.join(target, "engine/core/Montserrat.ttf");
+    await install(zip(good()), target);
+    expect(readFileSync(font).equals(readFileSync("server/fonts/Montserrat.ttf"))).toBe(true);
+    await install(zip([...good(), { name: `${skills}sz-visual/engine/core/Montserrat.ttf`, data: "their own" }]), target);
+    expect(readFileSync(font, "utf8")).toBe("their own");
+  });
+
   test.each<[string, Buffer, RegExp]>([
     ["a file that is no ZIP", Buffer.from("hello, this is a text and not a ZIP file"), /not a ZIP/],
     ["another ZIP", zip([{ name: "readme.txt", data: "x" }]), /not the Segment Zero/],

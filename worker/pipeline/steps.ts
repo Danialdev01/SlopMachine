@@ -129,6 +129,8 @@ async function film(run: Run, stage: "scenes" | "animate") {
     prompt: data.before && !(stage === "animate" && data.notes) ? reviewPrompt(input, stage) : stage === "scenes" ? scenesPrompt(input) : animatePrompt(input),
   }));
   const bundle = await run.once("bundle", async () => {
+    // Codex may write in this folder, but the length of the film and the times of its words are not its to change.
+    await codex.putFile(run.id, `episodes/${run.id}/timeline.json`, await run.read("work/timeline.json"));
     const { data: body, sha256 } = await codex.bundle(run.id);
     await modal.putBundle(sha256, body);
     return sha256;
@@ -280,7 +282,7 @@ async function draw(run: Run) {
     }
     if (!row || row.state === "failed" || row.state === "cancelled") throw new Fail(row?.error ?? "The render was cancelled.");
     if (row.state !== "done") {
-      await run.say(row.frames ? `Drawing the film: ${row.frames} of ${row.totalFrames} pictures` : "Starting machines to draw the film");
+      await run.say(row.frames ? `${row.frames} of ${row.totalFrames} pictures` : "Starting machines to draw the film");
       throw new Wait(5);
     }
     delete open.render;

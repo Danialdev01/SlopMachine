@@ -1,10 +1,13 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
 import { db } from "../server/db/index.ts";
-import { cost, render, renderPart } from "../server/db/schema.ts";
-import { createRender, PRICE, requestCancel, videoPath } from "../server/renders.ts";
+import { cost, render, renderPart, video } from "../server/db/schema.ts";
+import { getConnection, reportConnection, saveSettings, storeConnection } from "../server/connections.ts";
+import { drawLimit, jobReserve, modal, ModalError, renderReserve } from "../server/modal.ts";
+import { createEpisodeRender, createRender, partsFor, price, requestCancel, videoPath } from "../server/renders.ts";
 import { step } from "../worker/steps.ts";
 import { MODAL_PORT, testEnv } from "./env.ts";
 import { FakeModal } from "./fake-modal.ts";
@@ -19,7 +22,9 @@ beforeEach(async () => {
   await clean();
   fake.reset();
   boss = await person("boss@example.com", "admin");
-  await workerOnline();
+  await workerOnline(["preview", "balanced"]);
+  const row = await storeConnection("modal", { tokenId: "ak-test", tokenSecret: "as-test", proxyId: "wk-test", proxySecret: "ws-test" }, { url: `http://127.0.0.1:${MODAL_PORT}/` }, boss.id);
+  await reportConnection("modal", row.version, { state: "ok" });
 });
 
 const read = async (id: string) => (await db.select().from(render).where(eq(render.id, id)))[0]!;
@@ -51,18 +56,18 @@ test("a render goes from start to a private, seekable video", async () => {
 
 test("members can watch but not start or cancel", async () => {
   const id = await start(), member = (await person("ana@example.com", "user")).browser;
-  const page = await (await member.go("/")).text();
+  const page = await (await member.go("/renders")).text();
   expect(page).toContain("Demo scene");
   expect(page).not.toContain("Start render");
-  expect((await member.go("/?index", { form: { quality: "preview" } })).status).toBe(403);
+  expect((await member.go("/renders", { form: { quality: "preview" } })).status).toBe(403);
   expect((await member.go(`/renders/${id}`, { form: {} })).status).toBe(403);
   expect((await read(id)).cancelRequested).toBe(false);
 });
 
 test("an admin starts a render from the page", async () => {
-  const r = await boss.browser.go("/?index", { form: { quality: "preview" } });
+  const r = await boss.browser.go("/renders", { form: { quality: "preview" } });
   expect(r.headers.get("location")).toMatch(/^\/renders\/[0-9a-f-]{36}$/);
-  expect((await boss.browser.go("/?index", { form: { quality: "ultra" } })).status).toBe(400);
+  expect((await boss.browser.go("/renders", { form: { quality: "ultra" } })).status).toBe(400);
 });
 
 test("two clicks at once start one render", async () => {
@@ -71,13 +76,11 @@ test("two clicks at once start one render", async () => {
 });
 
 test("the spending limit counts reservations and real costs", async () => {
+  await saveSettings({ monthlyLimitUsd: 2 });
   await finish(await start());
-  await finish(await start());
-  // Two previews cost about $1.00, so a third could pass $2.
-  expect(await createRender(boss.person, "preview")).toEqual({ error: "This could go over the spending limit." });
-  expect(await db.select().from(render)).toHaveLength(2);
-  expect(PRICE.preview.reserve).toBeLessThanOrEqual(2e6);
-  expect(PRICE.final.reserve).toBeLessThanOrEqual(2e6);
+  // The first cost about $0.50, so a second could pass $2.
+  expect(await createRender(boss.person, "preview")).toEqual({ error: expect.stringContaining("monthly spending limit") });
+  expect(await db.select().from(render)).toHaveLength(1);
 });
 
 test("nothing starts without a worker, a connection or the right hardware", async () => {
@@ -87,6 +90,59 @@ test("nothing starts without a worker, a connection or the right hardware", asyn
   await workerOnline();
   await db.execute(sql`update worker_status set seen_at = now() - interval '5 minutes'`);
   expect(await createRender(boss.person, "preview")).toEqual({ error: "The background worker is not running." });
+});
+
+test("our limits are the renderer's own, so a reservation is never too small", () => {
+  const cases = (["preview", "balanced", "final"] as const).flatMap((quality) => (["cpu", "T4"] as const).flatMap((hardware) => [1, 18, 180].map((frames) => ({ quality, hardware, frames }))));
+  const code = `import json, sys; sys.path.insert(0, "modal"); import studio
+print(json.dumps([[studio.draw_limit(c["quality"], c["hardware"], c["frames"]) for c in json.loads(sys.argv[1])],
+ [sum(t["limit"] * studio.TUNING["microsPerSecond"][p["hardware"]] for t in p["tasks"]) + studio.redo_limit(len(p["tasks"])) * max(t["limit"] for t in p["tasks"]) * studio.TUNING["microsPerSecond"][p["hardware"]] + p["last"]["limit"] * 36
+  for gpu in (False, True) for p in [studio.plan("job", {"kind": "stills", "input": {"quality": "preview", "times": list(range(23)), "checks": True}}, gpu), studio.plan("render", {"quality": "balanced", "frames": 1801, "parts": 97}, gpu)]]]))`;
+  const [limits, [stills, film, stillsGpu, filmGpu]] = JSON.parse(execFileSync("python3", ["-B", "-c", code, JSON.stringify(cases)], { encoding: "utf8" })) as [number[], [number, number, number, number]];
+  expect(cases.map((c) => drawLimit(c.quality, c.hardware, c.frames))).toEqual(limits);
+  expect(jobReserve("stills", { times: Array(23).fill(1), quality: "preview", checks: true })).toBeGreaterThanOrEqual(Math.max(stills, stillsGpu));
+  for (const [hardware, real] of [["cpu", film], ["T4", filmGpu]] as const) {
+    const ours = renderReserve("balanced", hardware, 1801, 97);
+    expect(ours).toBeGreaterThanOrEqual(real);
+    expect(ours).toBeLessThan(real * 1.1);
+  }
+});
+
+test("a film is drawn once per id, reserved at its real size and left on Modal", async () => {
+  const [made] = await db.insert(video).values({ topic: "The keeper" }).returning(), id = crypto.randomUUID(), data = Buffer.from("bundle");
+  const film = { id, videoId: made!.id, bundle: createHash("sha256").update(data).digest("hex"), frames: 1501, quality: "balanced" as const, by: boss.id };
+  await modal.putBundle(film.bundle, data);
+  expect(await Promise.all([createEpisodeRender(film), createEpisodeRender(film)])).toEqual([{ id }, { id }]);
+  const parts = partsFor("balanced", "cpu", 1501);
+  expect(parts).toBe(100);
+  expect(await db.select().from(cost)).toMatchObject([{ key: `render:${id}`, videoId: made!.id, reservedMicros: price("balanced", "cpu", 1501, parts).reserve }]);
+  fake.speed = 9;
+  expect(await finish(id)).toMatchObject({ state: "done", frames: 1501, partCount: 100 });
+  expect((await paid(id)).actualMicros).toBeGreaterThan(0);
+  expect(existsSync(videoPath(id))).toBe(false);
+  // It belongs to the page of its video, not to the test renders.
+  expect((await boss.browser.go(`/renders/${id}`)).status).toBe(404);
+  expect(await (await boss.browser.go("/renders")).text()).not.toContain(id);
+
+  const other = { ...film, id: crypto.randomUUID() };
+  expect(await createEpisodeRender({ ...other, quality: "final" })).toMatchObject({ error: expect.stringContaining("Settings") });
+  await saveSettings({ monthlyLimitUsd: 5 });
+  await expect(createEpisodeRender(other)).rejects.toThrow("monthly spending limit");
+  await workerOnline([], "Modal did not answer.");
+  await expect(createEpisodeRender(other)).rejects.toBeInstanceOf(ModalError);
+  expect(await db.select().from(render)).toHaveLength(1);
+});
+
+test("graphics cards switch on final quality and their own price", async () => {
+  expect(await modal.qualities()).toEqual(["preview", "balanced"]);
+  fake.gpu = true;
+  expect(await modal.qualities()).toEqual(["preview", "balanced", "final"]);
+  await workerOnline(["preview", "balanced", "final"]);
+  const made = await createRender(boss.person, "final") as { id: string };
+  expect((await paid(made.id)).reservedMicros).toBe(price("final", "T4").reserve);
+  expect(await finish(made.id)).toMatchObject({ state: "done", hardware: "T4" });
+  expect((await paid(made.id)).actualMicros).toBe(Math.ceil((10 * 50 + 139 * 22) * 291));
+  expect((await getConnection("modal"))!.secret).not.toContain("ws-test");
 });
 
 test("cancelling before and during a render", async () => {

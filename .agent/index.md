@@ -56,6 +56,7 @@ date by the harness.
 - `index.md`: this file: what the project is and what is in this folder
 - `notes/`: the Knowledge section as editable Markdown, synchronized with the app; preserve ucch frontmatter and ucch-node rich blocks
 - `progress/de86ce71.md`
+- `progress/production-brief.md`
 - `references/todo/`: images and files attached to the todos in `todo.md`, one folder per task; generated -- read, do not edit
 - `runtimes.json`
 - `session/`: per-session scratch, never committed: browser screenshots (`session/shots/`), recordings and captures, and chat attachments (`session/attachments/`); a session's files are deleted with it

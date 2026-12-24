@@ -61,7 +61,7 @@ The routes for `/renders` stay. `POST /renders` also accepts `{ id, scene: "epis
 | `mix` | bundle with `vo.wav`, `music.mp3`, `sfx/*.mp3`, `sound.json`, `timeline.json`; `{ duration }` | `mix.wav`, `result.loudness`, `result.peak`, `result.checks` |
 | `finish` | `{ render, mix, thumbnailTime }` (ids of a finished render and mix) | `final.mp4`, `thumbnail.jpg`, `result.checks` |
 
-`quality` is `preview`, `balanced` or `final`. `balanced` is the tuned setting for ordinary processors. `/health` also says `{ gpu: boolean, build, containers }`.
+`quality` is `preview`, `balanced` or `final`. `balanced` is the tuned setting for ordinary processors. `/health` says `{ gpu: boolean, build, containers, qualities }`. The app offers `final` only when `gpu` is true, because it would take days on ordinary processors.
 
 `sound.json`: `{ music: { startAt, dips: [{word, seconds}] }, cues: [{ file, word, kind: "hit"|"whoosh"|"bed", db, seconds? }] }`.
 
@@ -88,9 +88,10 @@ Codex never calls Modal. Its answer names the times it wants to see; the worker 
 | File | Exports |
 |---|---|
 | `server/modal.ts` | `modal.health()`, `.start/.status/.cancel/.video` (renders), `.putBundle(sha256, data)`, `.startJob({ id, kind, bundle?, input })`, `.job(id)`, `.cancelJob(id)`, `.jobFile(id, name): Response`; `ModalError` with `refused`; `jobReserve(kind, input)` and `jobCost(status)` in millionths of a dollar |
-| `server/renders.ts` | `createRender(person, quality)` for the demo and `createEpisodeRender({ id, videoId, bundle, frames, quality, by })`. Progress stays in the `render` table; `worker/steps.ts` moves it on |
+| `server/renders.ts` | `createRender(person, quality)` for the demo and `createEpisodeRender({ id, videoId, bundle, frames, quality, by })`, which may throw `OverLimit` or `ModalError`. A film stays on Modal, where `finish` adds its sound; only the demo is copied to our server. Progress stays in the `render` table; `worker/steps.ts` moves it on |
 | `server/codex.ts` | `codex.health/account/signOut/startLogin/login/cancelLogin/installPack/removePack/createProject/removeProject/putFile/getFile/bundle/startJob/job/cancelJob`; `CodexError` with `refused` |
 | `server/elevenlabs.ts` | `elevenlabs.account(key?)`, `.voices()`, `.speak({ voiceId, text }): { audio, alignment, credits }`, `.music({ prompt, seconds }): { audio, credits }`, `.effect({ prompt, seconds }): { audio, credits }`; `ElevenLabsError` with `refused`; `reserveFor(...)` in millionths of a dollar |
+| `worker/modal-setup.ts` | `deployModal(version)`, `probeModal(version)` for the `setup` queue, and `renewRenderer()`, which installs the renderer again after an update of the app |
 | `server/pack.ts` | `installPack(zipPath, targetDir): { version, sha256 }`, used by the Codex service and by the worker's Modal deployment |
 | `server/queue.ts` | Queues `render-step`, `video-step` and `setup` (`{ kind: "modal-deploy" \| "modal-probe" }`) |
 

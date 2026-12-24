@@ -99,6 +99,6 @@ class World:
     def add_bundle(self, files=None) -> str:
         data = bundle(files or {"film/index.html": b"x"})
         sha = hashlib.sha256(data).hexdigest()
-        self.studio.bundle_path(sha).parent.mkdir(exist_ok=True)
+        self.studio.bundle_path(sha).parent.mkdir(parents=True, exist_ok=True)
         self.studio.bundle_path(sha).write_bytes(data)
         return sha

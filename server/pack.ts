@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { cp, lstat, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { crc32, inflateRawSync } from "node:zlib";
 
 export type PackInfo = { version: string; sha256: string };
@@ -15,6 +16,9 @@ const NEEDED = [
   "skills/sz-visual/SKILL.md", "skills/sz-visual/tools/new-episode.mjs", "skills/sz-visual/tools/render.mjs", "skills/sz-visual/look_pack/",
   "skills/sz-story/SKILL.md", "skills/sz-sound/SKILL.md", "skills/sz-setup/scripts/test-render/package.json",
 ];
+
+/** Every film loads this caption font, but the ZIP does not hold it: the pack's own setup downloads it. It is free (SIL Open Font License), so it comes with the app. */
+const FONT = "engine/core/Montserrat.ttf", OUR_FONT = path.join(path.dirname(fileURLToPath(import.meta.url)), "fonts/Montserrat.ttf");
 
 type Entry = { name: string; method: number; crc: number; packed: number; size: number; offset: number };
 
@@ -97,6 +101,7 @@ export async function installPack(zipPath: string, targetDir: string): Promise<P
       await writeFile(to, content(zip, file), { flag: "wx" });
     }
     await cp(path.join(fresh, "skills/sz-setup/scripts/test-render/package.json"), path.join(fresh, "package.json"));
+    if (!files.some((file) => file.name === `${root}skills/sz-visual/${FONT}`)) await cp(OUR_FONT, path.join(fresh, FONT));
     await writeFile(path.join(fresh, "pack.json"), JSON.stringify(info));
     const replaced = await lstat(target).then(() => true, () => false);
     if (replaced) await rename(target, old);

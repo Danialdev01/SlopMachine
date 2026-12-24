@@ -31,7 +31,7 @@ export default function RenderPage({ loaderData: { render: r, parts, cost, by, i
   const working = parts.filter((p) => p.state === "running").length;
   return (
     <>
-      <Link to="/" className="back"><ArrowLeft size={16} aria-hidden />Renders</Link>
+      <Link to="/renders" className="back"><ArrowLeft size={16} aria-hidden />Test renders</Link>
       <div className="viewer">
         <div className={r.state === "done" ? "stage" : "stage waiting"}>
           {r.state === "done" ? <video src={`/renders/${r.id}/video#t=0.1`} controls playsInline preload="metadata" /> : <p>{active ? "The video appears here when it is ready." : "No video was made."}</p>}

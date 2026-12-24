@@ -112,10 +112,14 @@ test("notes on the pictures and on the finished video go back to the right step"
 
 test.each(["before", "after"] as const)("a worker killed %s every save goes on without paying twice", async (when) => {
   const real = Run.prototype.save;
-  let dead = false, count = 0, kills = 0;
+  // Every different save is interrupted once. Ids and times are new on each try, so they do not make a save different.
+  const killed = new Set<string>();
+  let dead = false, kills = 0;
   vi.spyOn(Run.prototype, "save").mockImplementation(async function (this: Run, tx) {
     if (dead) throw new Error("dead");
-    if (count++ % 2) return real.call(this, tx);
+    const { lostSince: _, ...rest } = this.data, what = `${this.step.step} ${this.step.round} ${Boolean(tx)} ${JSON.stringify(rest).replace(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, "id")}`;
+    if (killed.has(what)) return real.call(this, tx);
+    killed.add(what);
     dead = true; kills++;
     if (when === "after") await real.call(this, tx);
     throw new Error("killed");
@@ -337,3 +341,14 @@ test("the film answer is used for the thumbnail", async () => {
   await upTo("final");
   expect(modal.inputs("finish")[0]).toMatchObject({ thumbnailTime: 7.5 });
 }, 60_000);
+
+test("Codex cannot change the length of the film", async () => {
+  const seen: string[] = [];
+  codex.answer = answering({ film: () => {
+    for (const [id, files] of codex.projects) { seen.push(id); files.set(`episodes/${id}/timeline.json`, Buffer.from('{"film_dur":999}')); }
+    return { output: goodFilm() };
+  } });
+  const id = await upTo("stills");
+  expect(seen).toContain(id);
+  expect(JSON.parse(codex.projects.get(id)!.get(`episodes/${id}/timeline.json`)!.toString()).film_dur).toBeLessThan(60);
+});

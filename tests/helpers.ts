@@ -35,7 +35,7 @@ export async function person(email: string, role: "admin" | "user", { temporary 
   return { id: user.id, browser, person: { id: user.id, name: user.name, email, isAdmin: role === "admin" } };
 }
 
-export const clean = () => db.execute(sql`truncate "user", session, account, sign_in_failure, render, render_part, cost, worker_status cascade`);
+export const clean = () => db.execute(sql`truncate "user", session, account, sign_in_failure, render, render_part, cost, setting, worker_status cascade`);
 export async function workerOnline(qualities: Quality[] = ["preview"], problem: string | null = null) {
   const values = { seenAt: new Date(), qualities, problem };
   await db.insert(workerStatus).values({ id: "main", ...values }).onConflictDoUpdate({ target: workerStatus.id, set: values });
