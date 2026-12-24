@@ -3,58 +3,58 @@
     {
       "id": "dev",
       "label": "Dev",
-      "command": "php artisan serve --host=0.0.0.0 --port=8000",
-      "description": "Runs the app on port 8000",
+      "command": "npm run dev",
+      "description": "Runs the app on port 3000. Needs PostgreSQL and .env",
       "icon": "play"
+    },
+    {
+      "id": "worker",
+      "label": "Worker",
+      "command": "npm run worker",
+      "description": "Sends renders to Modal and follows them",
+      "icon": "refresh"
+    },
+    {
+      "id": "codex",
+      "label": "Codex service",
+      "command": "npm run codex",
+      "description": "Runs the service that signs in to Codex and runs its jobs",
+      "icon": "refresh"
     },
     {
       "id": "install",
       "label": "Install",
-      "command": "composer install",
+      "command": "npm install --include=dev",
+      "description": "Installs all packages, also where NODE_ENV is production",
       "icon": "package"
     },
     {
       "id": "migrate",
       "label": "Migrate",
-      "command": "php artisan migrate",
+      "command": "npm run db:migrate",
+      "description": "Updates the database tables",
       "icon": "database"
     },
     {
       "id": "test",
       "label": "Test",
-      "command": "php artisan test",
+      "command": "npm test",
+      "description": "Runs all tests against a temporary database and a fake Modal",
       "icon": "flask"
     },
     {
-      "id": "lint",
-      "label": "Pint",
-      "command": "./vendor/bin/pint",
-      "description": "Formats the PHP code",
+      "id": "typecheck",
+      "label": "Type check",
+      "command": "npm run typecheck",
+      "description": "Checks the TypeScript code",
       "icon": "sparkles"
     },
     {
-      "id": "assets-dev",
-      "label": "Vite",
-      "command": "npm run dev",
-      "icon": "play"
-    },
-    {
-      "id": "assets-build",
-      "label": "Build assets",
+      "id": "build",
+      "label": "Build",
       "command": "npm run build",
+      "description": "Builds the web app and the worker",
       "icon": "hammer"
-    },
-    {
-      "id": "queue",
-      "label": "Queue",
-      "command": "php artisan queue:work --timeout=1900",
-      "icon": "refresh"
-    },
-    {
-      "id": "schedule",
-      "label": "Scheduler",
-      "command": "php artisan schedule:work",
-      "icon": "refresh"
     }
   ]
 }

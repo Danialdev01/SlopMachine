@@ -1,0 +1,100 @@
+# For Dokploy (Compose service). Set the variables in Dokploy's Environment tab; see documentation/deploy-dokploy.md.
+name: slopmachine
+
+x-base: &base
+  restart: unless-stopped
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+
+x-app: &app
+  <<: *base
+  build: { context: ., target: app }
+  image: slopmachine-app
+  tmpfs: [/tmp]
+  volumes: [videos:/data]
+
+x-env: &env
+  DATABASE_URL: postgres://slopmachine:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@db:5432/slopmachine
+  APP_URL: ${APP_URL:?Set APP_URL}
+  AUTH_SECRET: ${AUTH_SECRET:?Set AUTH_SECRET}
+  ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Set ENCRYPTION_KEY}
+  CODEX_SERVICE_URL: http://codex:3200
+  CODEX_SERVICE_TOKEN: ${CODEX_SERVICE_TOKEN:?Set CODEX_SERVICE_TOKEN}
+
+services:
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment: { POSTGRES_USER: slopmachine, POSTGRES_DB: slopmachine, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}" }
+    volumes: [database:/var/lib/postgresql]
+    networks: [data]
+    mem_limit: 384m
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "slopmachine"], interval: 5s, timeout: 3s, retries: 20 }
+
+  migrate:
+    <<: *app
+    restart: "no"
+    command: ["node", "build/worker/migrate.js"]
+    environment: *env
+    networks: [data]
+    mem_limit: 256m
+    depends_on: { db: { condition: service_healthy } }
+
+  web:
+    <<: *app
+    environment: *env
+    networks: [data, codex, dokploy-network]
+    expose: ["3000"]
+    mem_limit: 512m
+    depends_on: { migrate: { condition: service_completed_successfully } }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+
+  worker:
+    <<: *app
+    build: { context: ., target: worker }
+    image: slopmachine-worker
+    command: ["node", "build/worker/index.js"]
+    environment: *env
+    networks: [data, codex, internet]
+    mem_limit: 768m
+    stop_grace_period: 30s
+    depends_on: { migrate: { condition: service_completed_successfully } }
+    healthcheck:
+      test: ["CMD", "node", "-e", "process.exit(Date.now()-require('fs').statSync('/tmp/slopmachine-worker').mtimeMs<60000?0:1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+
+  # Runs the unmodified Codex program. It cannot reach the database and gets none of the other keys.
+  codex:
+    <<: *base
+    build: { context: ., dockerfile: codex/Dockerfile }
+    image: slopmachine-codex
+    environment:
+      CODEX_SERVICE_TOKEN: ${CODEX_SERVICE_TOKEN}
+      CODEX_DATA: /data
+    tmpfs: [/tmp]
+    volumes: [codex:/data]
+    networks: [codex]
+    mem_limit: 2g
+    pids_limit: 512
+    stop_grace_period: 20s
+
+volumes:
+  database:
+  videos:
+  codex:
+
+networks:
+  data: { internal: true }
+  codex:
+  internet:
+  dokploy-network:
+    external: true

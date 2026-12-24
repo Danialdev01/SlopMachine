@@ -1,0 +1,12 @@
+{
+  "microsPerSecond": { "cpu": 141, "T4": 291, "small": 36 },
+  "containers": { "cpu": 100, "T4": 10 },
+  "partLimit": { "base": 90, "load": 3, "frame": 2.5 },
+  "jobSeconds": { "voice": 300, "mix": 600, "finish": 600, "last": 600, "checks": 1200 },
+  "probe": { "seconds": 180, "startup": 120, "queue": 120 },
+  "qualities": {
+    "preview": { "query": "s=1&sm=2048", "cpu": { "load": 50, "frame": 25 }, "T4": { "load": 20, "frame": 2 } },
+    "balanced": { "query": "s=1.5&sm=2048", "cpu": { "load": 50, "frame": 45 }, "T4": { "load": 20, "frame": 3 } },
+    "final": { "query": "s=2&mb=6&mbmax=32&sh=.7&sm=4096", "cpu": { "load": 130, "frame": 900 }, "T4": { "load": 30, "frame": 10 } }
+  }
+}
